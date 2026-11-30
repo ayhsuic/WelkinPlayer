@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Virtualizer } from "virtua/vue";
-import { ChevronLeft, History, ListMusic, LoaderCircle, RefreshCw, Search, User } from "@lucide/vue";
+import { ChevronLeft, ListMusic, LoaderCircle, RefreshCw, Search, User } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { usePlayerStore } from "../stores/player";
 import type { Track } from "../stores/player";
@@ -11,9 +11,9 @@ import { groupTracks, groupKeys, isUnknownGroup, type GroupKind } from "../lib/g
 import { coverPending, initial } from "../lib/format";
 import { trackKey } from "../lib/sources";
 import type { View, MainTab } from "../lib/app";
-import { RECENT_PLAYS_ID, RECENTLY_ADDED_ID } from "../lib/app";
 import { useCollapsibleHeader } from "../composables/useCollapsibleHeader";
 import TrackContextMenu from "../components/TrackContextMenu.vue";
+import PlaylistCover from "../components/PlaylistCover.vue";
 
 withDefaults(defineProps<{ downloadingTrackId?: number | null }>(), { downloadingTrackId: null });
 const emit = defineEmits<{ settings: []; downloadMetadata: [track: Track]; editLyrics: [track: Track]; editInfo: [track: Track]; showInfo: [track: Track]; navigate: [view: View]; openPlaylist: [id: string]; selectTab: [tab: MainTab] }>();
@@ -52,66 +52,29 @@ function refreshRecommended() {
 // set keeps the current queue. The refresh button reshuffles on demand.
 const addedSignature = computed(() => recentlyAdded.value.map((track) => trackKey(track)).join("\n"));
 watch(addedSignature, refreshRecommended, { immediate: true });
+/** Play history resolved against the loaded library; also backs the built-in
+ *  "recent" collection in the index-state playlist wall. */
 const recentTracks = computed(() => tracksForPaths(profile.recent, player.tracks));
 
-/** Recently played folded list: three rows per column, columns virtualized
-   horizontally over the shared scroller. Column width derives from the row
-   height and a fixed entry ratio, capped to the content width. */
-const RECENT_ROWS = 3;
-const recentHost = ref<HTMLElement | null>(null);
-const recentCh = ref(0);
-const recentCw = ref(0);
-const recentWallW = ref(0);
-let recentResizeObs: ResizeObserver | undefined;
+/** Home playlist rail: every user playlist, in profile order. */
+const homePlaylists = computed(() => profile.playlists);
+/** Home queue rail: the live play queue, in playback order. */
+const homeQueue = computed(() => player.queue);
+const playlistRailIndexes = computed(() => homePlaylists.value.map((_, i) => i));
+const queueRailIndexes = computed(() => homeQueue.value.map((_, i) => i));
 
-const recentColIndexes = computed(() =>
-  Array.from({ length: Math.ceil(recentTracks.value.length / RECENT_ROWS) }, (_, i) => i),
-);
-const recentRowH = computed(() => Math.round((recentCh.value || window.innerHeight) * 0.25 / 3));
-const recentColBaseW = computed(() => Math.round(recentRowH.value * 4.7));
-const recentColW = computed(() =>
-  recentWallW.value ? Math.min(recentColBaseW.value, recentWallW.value) : recentColBaseW.value,
-);
-const recentColGap = computed(() => Math.min(Math.round((recentCw.value || 312) * 0.067), Math.round((recentCh.value || 840) * 0.029)));
-const recentRowGap = computed(() => Math.round((recentCh.value || 840) * 0.016));
-// The virtualizer measures each item's content box, so the column gap is reserved
-// inside the slot width (entry capped to colW, trailing slot = gap). The last
-// column carries no trailing gap: otherwise that dead strip becomes its own
-// snap target on a mandatory scroller and pulls the rest position off.
-const recentColSlotW = computed(() => recentColW.value + recentColGap.value);
-const recentColSize = computed(() => recentColSlotW.value);
-const recentColCount = computed(() => recentColIndexes.value.length);
-function recentTrackAt(col: number, row: number): Track | undefined {
-  return recentTracks.value[col * RECENT_ROWS + row];
-}
-function measureRecentList() {
-  const host = recentHost.value;
-  if (!host) return;
-  const ch = parseFloat(getComputedStyle(host).getPropertyValue("--ch"));
-  const cw = parseFloat(getComputedStyle(host).getPropertyValue("--cw"));
-  if (!Number.isNaN(ch)) recentCh.value = ch;
-  if (!Number.isNaN(cw)) recentCw.value = cw;
-  recentWallW.value = host.clientWidth || Math.round(host.getBoundingClientRect().width);
-}
-
-/** Home section layout toggles: recent plays rail ↔ row list; recent adds rail ↔ album grid.
- *  Persisted locally so the chosen layout survives an app restart. */
-const RECENT_LIST_KEY = "welkin.home.recentListMode";
-const ADDED_GRID_KEY = "welkin.home.addedGridMode";
+/** Home section toggles: only the daily recommendation keeps a layout toggle;
+ *  its bleed/inset choice is persisted locally across restarts. */
 const REC_BLEED_KEY = "welkin.home.recBleedMode";
 function readStoredFlag(key: string, fallback: boolean): boolean {
   const raw = localStorage.getItem(key);
   if (raw === null) return fallback;
   return raw === "1";
 }
-const recentListMode = ref(readStoredFlag(RECENT_LIST_KEY, false));
-const addedGridMode = ref(readStoredFlag(ADDED_GRID_KEY, false));
 // Daily recommendation rail: true = bleed off the right edge (negative margin,
 // cards run to the screen edge); false = clipped inside the content width, the
 // last card aligns to the content right edge. Toggled from the section title.
 const recBleedMode = ref(readStoredFlag(REC_BLEED_KEY, true));
-watch(recentListMode, (value) => localStorage.setItem(RECENT_LIST_KEY, value ? "1" : "0"));
-watch(addedGridMode, (value) => localStorage.setItem(ADDED_GRID_KEY, value ? "1" : "0"));
 watch(recBleedMode, (value) => localStorage.setItem(REC_BLEED_KEY, value ? "1" : "0"));
 
 /** First nickname glyph for the home avatar; falls back to the person icon when unnamed. */
@@ -471,16 +434,14 @@ function measureRecRail(host: HTMLElement | null = recOpenHost.value) {
   if (!Number.isNaN(cw)) recCw.value = cw;
 }
 
-/* --- Rail small cards (recent plays / recently added): horizontal virtualized. --- */
-const recentRailHost = ref<HTMLElement | null>(null);
-const addedRailHost = ref<HTMLElement | null>(null);
+/* --- Rail small cards (home playlists / play queue): horizontal virtualized. --- */
+const playlistRailHost = ref<HTMLElement | null>(null);
+const queueRailHost = ref<HTMLElement | null>(null);
 const slotBHost = ref<HTMLElement | null>(null);
 const slotCGenreHost = ref<HTMLElement | null>(null);
 const railCh = ref(0);
 const railCw = ref(0);
 let railResizeObs: ResizeObserver | undefined;
-const recentRailIndexes = computed(() => recentTracks.value.map((_, i) => i));
-const addedRailIndexes = computed(() => recentlyAdded.value.map((_, i) => i));
 const railGap = computed(() => Math.min(Math.round((railCw.value || 312) * 0.044), Math.round((railCh.value || 840) * 0.02)));
 // Vertical card: square cover on top (edge matches the folded-list row cover,
 // one third of the recommend-card height), caption slot full-width below.
@@ -505,8 +466,8 @@ function measureRailBudget(host: HTMLElement | null) {
   if (!Number.isNaN(cw)) railCw.value = cw;
 }
 
-/* --- Recently added open wall: row-based vertical virtualization over the shared scroller. --- */
-const addWallHost = ref<HTMLElement | null>(null);
+/* --- Shared cover grid (index slot C): row-based vertical virtualization over
+   the shared scroller. --- */
 const slotGridHost = ref<HTMLElement | null>(null);
 const addWallWidth = ref(0);
 const addCh = ref(0);
@@ -526,9 +487,6 @@ const addCols = computed(() => {
   const w = addWallWidth.value || 312;
   return Math.max(1, Math.floor((w + addColGap.value) / (minCol + addColGap.value)));
 });
-const addRowIndexes = computed(() =>
-  Array.from({ length: Math.ceil(recentlyAdded.value.length / addCols.value) }, (_, i) => i),
-);
 const addRowGap = computed(() => Math.round((addCh.value || window.innerHeight) * 0.022));
 // Text slot under the cover: title line + top margin + artist line, derived from
 // the same font-size budget as the CSS instead of a fixed px.
@@ -546,10 +504,7 @@ const addRowHeight = computed(() => {
   const cover = Math.min(slot, (addCh.value || window.innerHeight) * 0.25);
   return Math.round(cover + addTextSlot.value + addRowGap.value);
 });
-function addTrack(row: number, col: number): Track | undefined {
-  return recentlyAdded.value[row * addCols.value + col - 1];
-}
-function measureAddWall(host: HTMLElement | null = addWallHost.value) {
+function measureAddWall(host: HTMLElement | null = slotGridHost.value) {
   if (!host) return;
   const rect = host.getBoundingClientRect();
   addWallWidth.value = host.clientWidth || Math.round(rect.width);
@@ -563,23 +518,9 @@ function measureAddWall(host: HTMLElement | null = addWallHost.value) {
   }
 }
 
-// Observe a host (and its parent, whose box can change without the host resizing)
-// and re-measure the budget whenever either changes.
-function observeHost(hostRef: Ref<HTMLElement | null>, measure: () => void, obs: { current?: ResizeObserver | undefined }) {
-  watch(hostRef, (host: HTMLElement | null) => {
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    obs.current?.disconnect();
-    obs.current = new ResizeObserver(measure);
-    if (host) {
-      obs.current.observe(host);
-      if (host.parentElement) obs.current.observe(host.parentElement);
-    }
-  }, { immediate: true });
-}
+// Re-measure each host (and its parent, whose box can change without the host
+// resizing) whenever it mounts or its box changes.
 
-watch(recentListMode, () => void nextTick(measureRecentList));
-observeHost(recentHost, measureRecentList, { current: recentResizeObs });
 watch([recOpenHost, slotAHost], ([h1, h2]) => {
   const target = h1 ?? h2 ?? null;
   measureRecRail(target);
@@ -591,31 +532,28 @@ watch([recOpenHost, slotAHost], ([h1, h2]) => {
     if (target.parentElement) recResizeObs.observe(target.parentElement);
   }
 }, { immediate: true });
-watch([recentRailHost, addedRailHost, slotBHost, slotCGenreHost], (hosts) => {
+watch([playlistRailHost, queueRailHost, slotBHost, slotCGenreHost], (hosts) => {
   const target = hosts.find((h) => h) ?? null;
   measureRailBudget(target);
   if (typeof ResizeObserver === "undefined") return;
   railResizeObs?.disconnect();
-  railResizeObs = new ResizeObserver(() => measureRailBudget(recentRailHost.value ?? addedRailHost.value ?? slotBHost.value ?? slotCGenreHost.value));
+  railResizeObs = new ResizeObserver(() => measureRailBudget(playlistRailHost.value ?? queueRailHost.value ?? slotBHost.value ?? slotCGenreHost.value));
   if (target) {
     railResizeObs.observe(target);
     if (target.parentElement) railResizeObs.observe(target.parentElement);
   }
 }, { immediate: true });
-watch(addedGridMode, () => void nextTick(measureAddWall));
-observeHost(addWallHost, () => measureAddWall(), { current: addResizeObs });
 watch(slotGridHost, (target) => {
   measureAddWall(target);
   if (typeof ResizeObserver === "undefined") return;
   if (target) {
-    if (!addResizeObs) addResizeObs = new ResizeObserver(() => measureAddWall(addWallHost.value ?? slotGridHost.value));
+    if (!addResizeObs) addResizeObs = new ResizeObserver(() => measureAddWall(slotGridHost.value));
     addResizeObs.observe(target);
     if (target.parentElement) addResizeObs.observe(target.parentElement);
   }
 }, { immediate: true });
 
 onBeforeUnmount(() => {
-  recentResizeObs?.disconnect();
   recResizeObs?.disconnect();
   railResizeObs?.disconnect();
   addResizeObs?.disconnect();
@@ -629,6 +567,14 @@ function isHiRes(track: Track): boolean {
 function play(track: Track) {
   if (isActive(track)) { void player.togglePlayback(); return; }
   void player.playInQueue(player.tracks, track);
+}
+/** Home queue card tap: jump to that item inside the live queue; tapping the
+ *  current item toggles playback instead of restarting it. */
+function playQueueAt(index: number) {
+  const track = homeQueue.value[index];
+  if (!track) return;
+  if (isActive(track)) { void player.togglePlayback(); return; }
+  void player.selectTrack(track);
 }
 function openContextMenu(event: MouseEvent, track: Track) { contextTrack.value = track; contextPosition.value = { x: event.clientX, y: event.clientY }; }
 
@@ -828,182 +774,74 @@ function onSlotBCard(card: ShellCard) {
         </div>
       </section>
 
-      <!-- Recently played: tap the title to toggle the three-column rail ↔ row list. -->
-      <section v-if="recentTracks.length">
+      <!-- Home playlists: square cover cards on a horizontal rail; tap opens the playlist. -->
+      <section v-if="homePlaylists.length">
         <div class="home-mb-title home-mt-section flex items-center justify-between">
-          <button
-            type="button"
-            class="home-section-title font-bold tracking-tight transition-colors hover:text-accent"
-            :title="t('home.recent')"
-            @click="recentListMode = !recentListMode"
-          >
-            {{ t("home.recent") }}
-          </button>
-          <button type="button" class="home-chip ak-clip flex items-center border border-line bg-surface font-medium text-muted transition-colors hover:text-fg" @click="emit('openPlaylist', RECENT_PLAYS_ID)">
-            <History :size="13" class="home-chip__icon" />{{ t("home.history") }}
+          <p class="home-section-title font-bold tracking-tight text-fg">{{ t("home.playlists") }}</p>
+          <button type="button" class="home-chip ak-clip flex items-center border border-line bg-surface font-medium text-muted transition-colors hover:text-fg" @click="emit('navigate', 'playlists')">
+            <ListMusic :size="13" class="home-chip__icon" />{{ t("home.viewAll") }}
           </button>
         </div>
-
-        <!-- List mode: three rows per column; columns virtualized horizontally. -->
-        <div v-if="recentListMode" class="home-scroll-pad home-pb-rail">
-          <div ref="recentHost" class="home-recent-columns">
-            <Virtualizer horizontal :data="recentColIndexes" :item-size="recentColSize">
-              <template #default="{ item: col }">
-                <div class="home-recent-col" :style="{ width: `${col === recentColCount - 1 ? recentColW : recentColSlotW}px`, rowGap: `${recentRowGap}px` }">
-                  <template v-for="row in RECENT_ROWS" :key="row">
-                    <article
-                      v-if="recentTrackAt(col, row - 1)"
-                      :key="`hist-list-${recentTrackAt(col, row - 1)!.id}`"
-                      class="lib-list-item flex min-w-0 cursor-pointer items-center"
-                      :style="{ maxWidth: `${recentColW}px` }"
-                      @click="onTrackTap(recentTrackAt(col, row - 1)!)"
-                      @pointerdown="onPressDown(recentTrackAt(col, row - 1)!)"
-                      @pointerup="onPressEnd"
-                      @pointercancel="onPressEnd"
-                      @pointerleave="onPressEnd"
-                      @contextmenu.prevent="openContextMenu($event, recentTrackAt(col, row - 1)!)"
-                    >
-                      <div class="home-list-caption min-w-0 flex-1">
-                        <p class="home-card-title truncate font-semibold" :class="isActive(recentTrackAt(col, row - 1)!) ? 'text-accent' : ''">{{ recentTrackAt(col, row - 1)!.title }}</p>
-                        <p class="home-card-artist home-mt-caption min-w-0 truncate text-muted">{{ recentTrackAt(col, row - 1)!.artist }}</p>
-                      </div>
-                      <div class="lib-list-cover ak-clip-tr relative shrink-0 overflow-hidden" :style="{ backgroundColor: recentTrackAt(col, row - 1)!.color }">
-                        <img v-if="recentTrackAt(col, row - 1)!.cover" :src="recentTrackAt(col, row - 1)!.cover" alt="" loading="lazy" decoding="async" class="absolute inset-0 h-full w-full object-cover" />
-                        <LoaderCircle v-else-if="coverPending(recentTrackAt(col, row - 1)!)" :size="18" :stroke-width="2" class="home-list-spinner absolute inset-0 m-auto animate-spin text-white/90" />
-                        <span v-else class="home-list-initial absolute inset-0 grid place-items-center font-black text-white/90">{{ initial(recentTrackAt(col, row - 1)!) }}</span>
-                        <span v-if="isActive(recentTrackAt(col, row - 1)!) && player.isPlaying" class="absolute home-eq-badge-list text-white"><span class="ak-eq"><i></i><i></i><i></i></span></span>
-                        <span v-if="isHiRes(recentTrackAt(col, row - 1)!)" class="home-list-hr absolute bg-amber-400/95 font-bold leading-none tracking-wide text-black">HR</span>
-                      </div>
-                    </article>
-                  </template>
-                </div>
-              </template>
-            </Virtualizer>
-          </div>
-        </div>
-
-        <!-- Rail: single horizontal row of smaller square cards; virtualized horizontally. -->
-        <div v-else ref="recentRailHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
-          <Virtualizer horizontal :data="recentRailIndexes" :item-size="railSlotW">
+        <div ref="playlistRailHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
+          <Virtualizer horizontal :data="playlistRailIndexes" :item-size="railSlotW">
             <template #default="{ item: i }">
-              <div v-if="recentTracks[i]" :style="{ width: `${railSlotW}px` }">
-                <article
-                  :key="`hist-v-${recentTracks[i]!.id}`"
-                  class="home-rail-card flex shrink-0 cursor-pointer flex-col"
+              <div v-if="homePlaylists[i]" :style="{ width: `${railSlotW}px` }">
+                <button
+                  :key="`home-pl-${homePlaylists[i]!.id}`"
+                  type="button"
+                  class="home-rail-card flex shrink-0 cursor-pointer flex-col text-left"
                   :style="{ width: `${railCardW}px` }"
-                  @click="onTrackTap(recentTracks[i]!)"
-                  @pointerdown="onPressDown(recentTracks[i]!)"
-                  @pointerup="onPressEnd"
-                  @pointercancel="onPressEnd"
-                  @pointerleave="onPressEnd"
-                  @contextmenu.prevent="openContextMenu($event, recentTracks[i]!)"
+                  @click="emit('openPlaylist', homePlaylists[i]!.id)"
                 >
                   <div class="flex justify-start">
-                    <div class="home-card-cover ak-clip-tr relative aspect-square overflow-hidden" :style="{ height: `${railCover}px`, backgroundColor: recentTracks[i]!.color }">
-                      <img v-if="recentTracks[i]!.cover" :src="recentTracks[i]!.cover" alt="" loading="lazy" decoding="async" class="absolute inset-0 h-full w-full object-cover" />
-                      <LoaderCircle v-else-if="coverPending(recentTracks[i]!)" :size="22" :stroke-width="2" class="home-card-spinner absolute inset-0 m-auto animate-spin text-white/90" />
-                      <span v-else class="home-card-initial absolute inset-0 grid place-items-center font-black text-white/90">{{ initial(recentTracks[i]!) }}</span>
-                      <span v-if="isActive(recentTracks[i]!) && player.isPlaying" class="absolute home-eq-badge text-white"><span class="ak-eq"><i></i><i></i><i></i></span></span>
-                      <span v-if="isHiRes(recentTracks[i]!)" class="home-card-hr absolute bg-amber-400/95 font-bold leading-none tracking-wide text-black">HR</span>
+                    <div class="home-card-cover ak-clip-tr relative aspect-square overflow-hidden" :style="{ height: `${railCover}px` }">
+                      <PlaylistCover :playlist="homePlaylists[i]!" :icon-size="22" class="h-full w-full" />
                     </div>
                   </div>
                   <div class="home-mt-card w-full min-w-0">
-                    <p class="home-card-title truncate font-medium">{{ recentTracks[i]!.title }}</p>
-                    <p class="home-card-artist truncate text-muted">{{ recentTracks[i]!.artist }}</p>
+                    <p class="home-card-title truncate font-medium">{{ homePlaylists[i]!.name }}</p>
+                    <p class="home-card-artist truncate text-muted">{{ t("playlistsPage.count", { count: homePlaylists[i]!.tracks.length }) }}</p>
                   </div>
-                </article>
+                </button>
               </div>
             </template>
           </Virtualizer>
         </div>
       </section>
 
-      <!-- Recently added: tap the title to toggle the horizontal rail ↔ two-column album grid. -->
-      <section v-if="recentlyAdded.length">
+      <!-- Play queue: the live queue in playback order; tap jumps within it. -->
+      <section v-if="homeQueue.length">
         <div class="home-mb-title home-mt-section flex items-center justify-between">
-          <button
-            type="button"
-            class="home-section-title font-bold tracking-tight transition-colors hover:text-accent"
-            :title="t('home.recentlyAdded')"
-            @click="addedGridMode = !addedGridMode"
-          >
-            {{ t("home.recentlyAdded") }}
-          </button>
-          <button type="button" class="home-chip ak-clip flex items-center border border-line bg-surface font-medium text-muted transition-colors hover:text-fg" @click="emit('openPlaylist', RECENTLY_ADDED_ID)">
-            <ListMusic :size="13" class="home-chip__icon" />{{ t("home.viewAll") }}
-          </button>
+          <p class="home-section-title font-bold tracking-tight text-fg">{{ t("home.queue") }}</p>
+          <span class="home-chip ak-clip flex items-center border border-line bg-surface font-medium text-muted">{{ t("library.collections.trackCount", { count: homeQueue.length }) }}</span>
         </div>
-
-        <!-- Responsive album grid: rows virtualized vertically over the shared scroller. -->
-        <div v-if="addedGridMode" ref="addWallHost" class="home-added-wall home-gap-y-grid">
-          <Virtualizer
-            :data="addRowIndexes"
-            :item-size="addRowHeight"
-            :scroll-ref="scroller ?? undefined"
-            :start-margin="addStartMargin"
-          >
-            <template #default="{ item: row }">
-              <div class="grid" :style="{ gridTemplateColumns: `repeat(${addCols}, minmax(0, 1fr))`, columnGap: `${addColGap}px`, paddingBottom: `${addRowGap}px` }">
-                <template v-for="col in addCols" :key="col">
-                  <article
-                    v-if="addTrack(row, col)"
-                    :key="`add-grid-${addTrack(row, col)!.id}`"
-                    class="album-grid-card flex flex-col cursor-pointer"
-                    @click="onTrackTap(addTrack(row, col)!)"
-                    @pointerdown="onPressDown(addTrack(row, col)!)"
-                    @pointerup="onPressEnd"
-                    @pointercancel="onPressEnd"
-                    @pointerleave="onPressEnd"
-                    @contextmenu.prevent="openContextMenu($event, addTrack(row, col)!)"
-                  >
-                    <div class="flex w-full justify-start">
-                      <div class="home-card-cover ak-clip-tr relative aspect-square w-full overflow-hidden" :style="{ backgroundColor: addTrack(row, col)!.color }">
-                        <img v-if="addTrack(row, col)!.cover" :src="addTrack(row, col)!.cover" alt="" loading="lazy" decoding="async" class="absolute inset-0 h-full w-full object-cover" />
-                        <LoaderCircle v-else-if="coverPending(addTrack(row, col)!)" :size="22" :stroke-width="2" class="home-card-spinner absolute inset-0 m-auto animate-spin text-white/90" />
-                        <span v-else class="home-card-initial absolute inset-0 grid place-items-center font-black text-white/90">{{ initial(addTrack(row, col)!) }}</span>
-                        <span v-if="isActive(addTrack(row, col)!) && player.isPlaying" class="absolute home-eq-badge text-white"><span class="ak-eq"><i></i><i></i><i></i></span></span>
-                        <span v-if="isHiRes(addTrack(row, col)!)" class="home-card-hr absolute bg-amber-400/95 font-bold leading-none tracking-wide text-black">HR</span>
-                      </div>
-                    </div>
-                    <div class="home-mt-card w-full min-w-0">
-                      <p class="album-grid-card__title truncate font-medium">{{ addTrack(row, col)!.title }}</p>
-                      <p class="album-grid-card__artist truncate text-muted">{{ addTrack(row, col)!.artist }}</p>
-                    </div>
-                  </article>
-                </template>
-              </div>
-            </template>
-          </Virtualizer>
-        </div>
-
-        <!-- Rail: single horizontal row of smaller square cards; virtualized horizontally. -->
-        <div v-else ref="addedRailHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
-          <Virtualizer horizontal :data="addedRailIndexes" :item-size="railSlotW">
+        <div ref="queueRailHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
+          <Virtualizer horizontal :data="queueRailIndexes" :item-size="railSlotW">
             <template #default="{ item: i }">
-              <div v-if="recentlyAdded[i]" :style="{ width: `${railSlotW}px` }">
+              <div v-if="homeQueue[i]" :style="{ width: `${railSlotW}px` }">
                 <article
-                  :key="`add-v-${recentlyAdded[i]!.id}`"
+                  :key="`home-q-${homeQueue[i]!.id}`"
                   class="home-rail-card flex shrink-0 cursor-pointer flex-col"
                   :style="{ width: `${railCardW}px` }"
-                  @click="onTrackTap(recentlyAdded[i]!)"
-                  @pointerdown="onPressDown(recentlyAdded[i]!)"
+                  @click="playQueueAt(i)"
+                  @pointerdown="onPressDown(homeQueue[i]!)"
                   @pointerup="onPressEnd"
                   @pointercancel="onPressEnd"
                   @pointerleave="onPressEnd"
-                  @contextmenu.prevent="openContextMenu($event, recentlyAdded[i]!)"
+                  @contextmenu.prevent="openContextMenu($event, homeQueue[i]!)"
                 >
                   <div class="flex justify-start">
-                    <div class="home-card-cover ak-clip-tr relative aspect-square overflow-hidden" :style="{ height: `${railCover}px`, backgroundColor: recentlyAdded[i]!.color }">
-                      <img v-if="recentlyAdded[i]!.cover" :src="recentlyAdded[i]!.cover" alt="" loading="lazy" decoding="async" class="absolute inset-0 h-full w-full object-cover" />
-                      <LoaderCircle v-else-if="coverPending(recentlyAdded[i]!)" :size="22" :stroke-width="2" class="home-card-spinner absolute inset-0 m-auto animate-spin text-white/90" />
-                      <span v-else class="home-card-initial absolute inset-0 grid place-items-center font-black text-white/90">{{ initial(recentlyAdded[i]!) }}</span>
-                      <span v-if="isActive(recentlyAdded[i]!) && player.isPlaying" class="absolute home-eq-badge text-white"><span class="ak-eq"><i></i><i></i><i></i></span></span>
-                      <span v-if="isHiRes(recentlyAdded[i]!)" class="home-card-hr absolute bg-amber-400/95 font-bold leading-none tracking-wide text-black">HR</span>
+                    <div class="home-card-cover ak-clip-tr relative aspect-square overflow-hidden" :style="{ height: `${railCover}px`, backgroundColor: homeQueue[i]!.color }">
+                      <img v-if="homeQueue[i]!.cover" :src="homeQueue[i]!.cover" alt="" loading="lazy" decoding="async" class="absolute inset-0 h-full w-full object-cover" />
+                      <LoaderCircle v-else-if="coverPending(homeQueue[i]!)" :size="22" :stroke-width="2" class="home-card-spinner absolute inset-0 m-auto animate-spin text-white/90" />
+                      <span v-else class="home-card-initial absolute inset-0 grid place-items-center font-black text-white/90">{{ initial(homeQueue[i]!) }}</span>
+                      <span v-if="isActive(homeQueue[i]!) && player.isPlaying" class="absolute home-eq-badge text-white"><span class="ak-eq"><i></i><i></i><i></i></span></span>
+                      <span v-if="isHiRes(homeQueue[i]!)" class="home-card-hr absolute bg-amber-400/95 font-bold leading-none tracking-wide text-black">HR</span>
                     </div>
                   </div>
                   <div class="home-mt-card w-full min-w-0">
-                    <p class="home-card-title truncate font-medium">{{ recentlyAdded[i]!.title }}</p>
-                    <p class="home-card-artist truncate text-muted">{{ recentlyAdded[i]!.artist }}</p>
+                    <p class="home-card-title truncate font-medium" :class="isActive(homeQueue[i]!) ? 'text-accent' : ''">{{ homeQueue[i]!.title }}</p>
+                    <p class="home-card-artist truncate text-muted">{{ homeQueue[i]!.artist }}</p>
                   </div>
                 </article>
               </div>

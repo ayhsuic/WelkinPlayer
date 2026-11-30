@@ -332,6 +332,7 @@ const messages = {
       recent: "最近播放",
       dailyRecommend: "每日推荐",
       recentlyAdded: "最近添加",
+      queue: "播放队列",
       newPlaylist: "新建歌单",
       libraryRoot: "资源库",
       allSongs: "所有歌曲",
@@ -348,7 +349,7 @@ const messages = {
       recNoBleed: "不出血模式，点击改为出血",
       mostPlayed: "你最常听",
       favorites: "我的收藏",
-      playlists: "我的歌单",
+      playlists: "歌单",
     },
     favorites: {
       empty: "还没有喜欢的歌曲，右键歌曲即可收藏。",
@@ -1113,6 +1114,7 @@ const messages = {
       mostPlayed: "Most played",
       favorites: "Favorites",
       playlists: "My playlists",
+      queue: "Play queue",
     },
     favorites: {
       empty: "No favorites yet — right-click a track to add it.",
