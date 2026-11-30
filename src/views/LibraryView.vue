@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch, type Ref } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type Ref } from "vue";
 import { Virtualizer } from "virtua/vue";
 import { ChevronLeft, History, ListMusic, LoaderCircle, RefreshCw, Search, User } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
@@ -154,11 +154,11 @@ const mode = computed<"overview" | "index">(() =>
 );
 
 /** Three index slots, each with its own in-place segment toggle. */
-type SegA = "playlists" | "artists";
-type SegB = "albums" | "years";
+type SegA = "playlists" | "albums";
+type SegB = "artists" | "years";
 type SegC = "genres" | "tracks";
 const segA = ref<SegA>("playlists");
-const segB = ref<SegB>("albums");
+const segB = ref<SegB>("artists");
 const segC = ref<SegC>("tracks");
 
 /** Standalone track detail (long-press), separate from the index trail. */
@@ -247,6 +247,92 @@ function backDetail() {
   else closeSearch();
 }
 
+/* --- Overview <-> index horizontal swipe: a left swipe on the home overview
+   opens the search shell; a right swipe on the index returns home. The gesture
+   only swaps the two shells — horizontal rails keep their native X scroll and
+   vertical lists keep their own Y scroll, so this handler never preventDefaults. --- */
+const SWIPE_PX = 60;
+const FLING_PX_PER_MS = 0.35;
+let swipeStartX = 0;
+let swipeStartY = 0;
+let swipeAxis: "x" | "y" | null = null;
+let swipeRail = false;
+let swipeLastX = 0;
+let swipeLastT = 0;
+let swipeVelocity = 0;
+
+function swipeIsRail(target: EventTarget | null): boolean {
+  let n = target as HTMLElement | null;
+  while (n) {
+    if (n.classList && (n.classList.contains("overflow-x-auto") || n.classList.contains("home-recent-columns"))) return true;
+    n = n.parentElement;
+  }
+  return false;
+}
+
+function onSwipeStart(event: TouchEvent) {
+  const touch = event.touches[0];
+  if (!touch) return;
+  swipeRail = swipeIsRail(event.target);
+  swipeAxis = null;
+  swipeStartX = touch.clientX;
+  swipeStartY = touch.clientY;
+  swipeLastX = touch.clientX;
+  swipeLastT = performance.now();
+  swipeVelocity = 0;
+}
+
+function onSwipeMove(event: TouchEvent) {
+  if (swipeRail) return;
+  const touch = event.touches[0];
+  if (!touch) return;
+  if (swipeAxis === null) {
+    const dx = touch.clientX - swipeStartX;
+    const dy = touch.clientY - swipeStartY;
+    if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.2) swipeAxis = "x";
+    else if (Math.abs(dy) > 8) swipeAxis = "y";
+  }
+  if (swipeAxis === "x") {
+    const now = performance.now();
+    const dt = now - swipeLastT;
+    if (dt > 0 && dt < 120) swipeVelocity = (touch.clientX - swipeLastX) / dt;
+    swipeLastX = touch.clientX;
+    swipeLastT = now;
+  }
+}
+
+function onSwipeEnd() {
+  swipeRail = false;
+  if (swipeAxis !== "x") { swipeAxis = null; return; }
+  const dx = swipeLastX - swipeStartX;
+  const swiped = Math.abs(dx) > SWIPE_PX || Math.abs(swipeVelocity) > FLING_PX_PER_MS;
+  swipeAxis = null;
+  if (!swiped) return;
+  if (mode.value === "overview" && dx < 0) openSearch();
+  else if (mode.value === "index" && dx > 0) closeSearch();
+}
+
+function bindShellGesture() {
+  const el = rootEl.value;
+  if (!el) return;
+  el.addEventListener("touchstart", onSwipeStart, { passive: true });
+  el.addEventListener("touchmove", onSwipeMove, { passive: true });
+  el.addEventListener("touchend", onSwipeEnd);
+  el.addEventListener("touchcancel", onSwipeEnd);
+}
+
+function unbindShellGesture() {
+  const el = rootEl.value;
+  if (!el) return;
+  el.removeEventListener("touchstart", onSwipeStart);
+  el.removeEventListener("touchmove", onSwipeMove);
+  el.removeEventListener("touchend", onSwipeEnd);
+  el.removeEventListener("touchcancel", onSwipeEnd);
+}
+
+onMounted(bindShellGesture);
+onBeforeUnmount(unbindShellGesture);
+
 /* ------------------------- grouped / playlist cards ------------------------- */
 
 interface ShellCard {
@@ -331,15 +417,15 @@ const contextTracks = computed<Track[]>(() => {
   return pool;
 });
 
-/** Slot A: the top-level chooser (playlist/artist wall) stays live for every
+/** Slot A: the top-level chooser (playlist/album wall) stays live for every
  *  framed condition. A pushed frame only narrows the shared pool; it never
  *  replaces this wall with a read-only hero card. */
 const slotACards = computed<ShellCard[]>(() =>
-  segA.value === "playlists" ? playlistCards.value : cardsFrom(contextTracks.value, "artists"),
+  segA.value === "playlists" ? playlistCards.value : cardsFrom(contextTracks.value, "albums"),
 );
-/** Slot B: albums ↔ years, filtered by the current matched pool. */
+/** Slot B: artists ↔ years, filtered by the current matched pool. */
 const slotBCards = computed<ShellCard[]>(() =>
-  segB.value === "albums" ? cardsFrom(contextTracks.value, "albums") : cardsFrom(contextTracks.value, "years"),
+  segB.value === "artists" ? cardsFrom(contextTracks.value, "artists") : cardsFrom(contextTracks.value, "years"),
 );
 /** Slot C: genres ↔ tracks, filtered by the current matched pool. */
 const slotCCards = computed<ShellCard[]>(() => cardsFrom(contextTracks.value, "genres"));
@@ -587,12 +673,12 @@ function onYearCard(card: ShellCard) { openDetail("year", card.key); }
 /** Slot A tap: route by the active segment; the chooser stays live under any
  *  framed condition. */
 function onSlotACard(card: ShellCard) {
-  if (segA.value === "artists") onArtistCard(card);
+  if (segA.value === "albums") onAlbumCard(card);
   else onPlaylistCard(card);
 }
 /** Slot B tap routes to the active segment's kind. */
 function onSlotBCard(card: ShellCard) {
-  if (segB.value === "albums") onAlbumCard(card);
+  if (segB.value === "artists") onArtistCard(card);
   else onYearCard(card);
 }
 </script>
@@ -927,18 +1013,18 @@ function onSlotBCard(card: ShellCard) {
       </section>
       </template>
 
-      <!-- Index mode: three in-place slots (A wall / B albums-years / C genres-tracks). -->
+      <!-- Index mode: three in-place slots (A wall / B artists-years / C genres-tracks). -->
       <template v-else>
-        <!-- Slot A: playlist/artist chooser wall; stays live under any condition. -->
+        <!-- Slot A: playlist/album chooser wall; stays live under any condition. -->
         <section class="home-mt-section">
           <div class="home-mb-title home-mt-card flex items-center justify-between">
             <div class="flex gap-3">
               <button
                 type="button"
                 class="home-section-title tracking-tight font-bold text-fg transition-colors hover:text-accent"
-                :title="segA === 'playlists' ? t('nav.artists') : t('nav.playlists')"
-                @click="segA = segA === 'playlists' ? 'artists' : 'playlists'"
-              >{{ segA === 'playlists' ? t("nav.playlists") : t("nav.artists") }}</button>
+                :title="segA === 'playlists' ? t('nav.albums') : t('nav.playlists')"
+                @click="segA = segA === 'playlists' ? 'albums' : 'playlists'"
+              >{{ segA === 'playlists' ? t("nav.playlists") : t("nav.albums") }}</button>
             </div>
           </div>
           <div ref="slotAHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rec-host--inline" :style="{ height: `${recCardW}px` }">
@@ -965,16 +1051,16 @@ function onSlotBCard(card: ShellCard) {
           </div>
         </section>
 
-        <!-- Slot B: albums ↔ years, filtered by context. -->
+        <!-- Slot B: artists ↔ years, filtered by context. -->
         <section class="home-mt-section">
           <div class="home-mb-title home-mt-card flex items-center justify-between">
             <div class="flex gap-3">
               <button
                 type="button"
                 class="home-section-title tracking-tight font-bold text-fg transition-colors hover:text-accent"
-                :title="segB === 'albums' ? t('nav.years') : t('nav.albums')"
-                @click="segB = segB === 'albums' ? 'years' : 'albums'"
-              >{{ segB === 'albums' ? t("nav.albums") : t("nav.years") }}</button>
+                :title="segB === 'artists' ? t('nav.years') : t('nav.artists')"
+                @click="segB = segB === 'artists' ? 'years' : 'artists'"
+              >{{ segB === 'artists' ? t("nav.artists") : t("nav.years") }}</button>
             </div>
           </div>
           <div ref="slotBHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
