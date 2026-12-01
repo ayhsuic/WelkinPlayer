@@ -593,6 +593,15 @@ html[data-accent="blue"] {
     max-width: calc(var(--ch, 100vh) * 0.03 * var(--rail-scale, 1));
   }
 
+  /* Rail page readout: bare text, same optical size as the old chips but with
+     no border, surface or padding, so the number reads as a caption. */
+  .home-rail-pages {
+    font-size: min(calc(var(--cw) * 0.033 * var(--rail-scale, 1)), calc(var(--ch, 100vh) * 0.024 * var(--rail-scale, 1)));
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    letter-spacing: 0.02em;
+  }
+
   .home-rec-title {
     font-size: min(calc(var(--cw) * 0.044 * var(--rail-scale, 1)), calc(var(--ch, 100vh) * 0.03 * var(--rail-scale, 1)));
   }

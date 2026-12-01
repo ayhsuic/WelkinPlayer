@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Virtualizer } from "virtua/vue";
-import { ChevronLeft, ListMusic, LoaderCircle, RefreshCw, Search, User } from "@lucide/vue";
+import { ChevronLeft, LoaderCircle, Search, User } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { usePlayerStore } from "../stores/player";
 import type { Track } from "../stores/player";
@@ -559,6 +559,110 @@ onBeforeUnmount(() => {
   addResizeObs?.disconnect();
 });
 
+/* --- Rail page counter -------------------------------------------------------
+ * A rail spans more than one viewport width, so its header carries a plain
+ * `current/total` readout: a "page" is one viewport width of the scroller, the
+ * current page is whichever one owns the centre of the visible box. No chip,
+ * no border, no background — the number sits where the old buttons used to. */
+function useRailPages() {
+  const page = ref(1);
+  const pages = ref(1);
+  let host: HTMLElement | null = null;
+  let resize: ResizeObserver | undefined;
+  let mutation: MutationObserver | undefined;
+  let frame = 0;
+
+  function measure() {
+    frame = 0;
+    if (!host) return;
+    const span = host.clientWidth;
+    if (span <= 1) {
+      page.value = 1;
+      pages.value = 1;
+      return;
+    }
+    // `scrollWidth` carries the scroller's inline padding, so drop a couple of
+    // pixels before dividing or a rail that fits exactly would read 2 pages.
+    const total = Math.max(1, Math.ceil((host.scrollWidth - 2) / span));
+    pages.value = total;
+    // Map the scroll offset onto 1..total instead of stepping by viewport
+    // width: a rail that only overflows by a little still reaches its last page
+    // at the end of the travel instead of stalling on page 1.
+    const maxScroll = Math.max(0, host.scrollWidth - span);
+    if (maxScroll <= 1) {
+      page.value = 1;
+      return;
+    }
+    const current = Math.round((host.scrollLeft / maxScroll) * (total - 1)) + 1;
+    page.value = Math.min(total, Math.max(1, current));
+  }
+  function schedule() {
+    if (frame) return;
+    frame = window.requestAnimationFrame(measure);
+  }
+  function detach() {
+    host?.removeEventListener("scroll", schedule);
+    resize?.disconnect();
+    mutation?.disconnect();
+    resize = undefined;
+    mutation = undefined;
+    if (frame) {
+      window.cancelAnimationFrame(frame);
+      frame = 0;
+    }
+    host = null;
+  }
+  function attach(next: HTMLElement | null) {
+    if (host === next) {
+      schedule();
+      return;
+    }
+    detach();
+    if (!next) {
+      page.value = 1;
+      pages.value = 1;
+      return;
+    }
+    host = next;
+    host.addEventListener("scroll", schedule, { passive: true });
+    resize = new ResizeObserver(schedule);
+    resize.observe(host);
+    // Virtualized rails grow their spacer as data arrives: recount on that too.
+    mutation = new MutationObserver(schedule);
+    mutation.observe(host, { childList: true, subtree: true });
+    measure();
+  }
+
+  onBeforeUnmount(detach);
+  return { page, pages, attach };
+}
+
+const recRail = useRailPages();
+const { page: recPage, pages: recPageTotal } = recRail;
+const playlistRail = useRailPages();
+const { page: playlistPage, pages: playlistPageTotal } = playlistRail;
+const queueRail = useRailPages();
+const { page: queuePage, pages: queuePageTotal } = queueRail;
+const slotARail = useRailPages();
+const { page: slotAPage, pages: slotAPageTotal } = slotARail;
+const slotBRail = useRailPages();
+const { page: slotBPage, pages: slotBPageTotal } = slotBRail;
+const slotCRail = useRailPages();
+const { page: slotCPage, pages: slotCPageTotal } = slotCRail;
+
+watch(
+  [recOpenHost, playlistRailHost, queueRailHost, slotAHost, slotBHost, slotCGenreHost],
+  ([rec, playlists, queue, slotA, slotB, slotC]) => {
+    recRail.attach(rec);
+    playlistRail.attach(playlists);
+    queueRail.attach(queue);
+    slotARail.attach(slotA);
+    slotBRail.attach(slotB);
+    slotCRail.attach(slotC);
+  },
+  { flush: "post", immediate: true },
+);
+
 /** Hi-Res: above the 48 kHz ceiling, or 24-bit and up. */
 function isHiRes(track: Track): boolean {
   return (track.sampleRate ?? 0) > 48000 || (track.bitDepth ?? 0) >= 24;
@@ -734,9 +838,7 @@ function onSlotBCard(card: ShellCard) {
             :title="recBleedMode ? t('home.recNoBleed') : t('home.recBleed')"
             @click="recBleedMode = !recBleedMode"
           >{{ t("home.dailyRecommend") }}</button>
-          <button type="button" class="home-chip ak-clip flex items-center border border-line bg-surface font-medium text-muted transition-colors hover:text-fg" @click="refreshRecommended">
-            <RefreshCw :size="13" class="home-chip__icon" />{{ t("home.refresh") }}
-          </button>
+          <span class="home-rail-pages font-medium text-muted">{{ recPage }}/{{ recPageTotal }}</span>
         </div>
 
         <!-- Open rail: natural horizontal row on a baseline scroll host; virtualized horizontally. -->
@@ -778,9 +880,7 @@ function onSlotBCard(card: ShellCard) {
       <section v-if="homePlaylists.length">
         <div class="home-mb-title home-mt-section flex items-center justify-between">
           <p class="home-section-title font-bold tracking-tight text-fg">{{ t("home.playlists") }}</p>
-          <button type="button" class="home-chip ak-clip flex items-center border border-line bg-surface font-medium text-muted transition-colors hover:text-fg" @click="emit('navigate', 'playlists')">
-            <ListMusic :size="13" class="home-chip__icon" />{{ t("home.viewAll") }}
-          </button>
+          <span class="home-rail-pages font-medium text-muted">{{ playlistPage }}/{{ playlistPageTotal }}</span>
         </div>
         <div ref="playlistRailHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
           <Virtualizer horizontal :data="playlistRailIndexes" :item-size="railSlotW">
@@ -813,7 +913,7 @@ function onSlotBCard(card: ShellCard) {
       <section v-if="homeQueue.length">
         <div class="home-mb-title home-mt-section flex items-center justify-between">
           <p class="home-section-title font-bold tracking-tight text-fg">{{ t("home.queue") }}</p>
-          <span class="home-chip ak-clip flex items-center border border-line bg-surface font-medium text-muted">{{ t("library.collections.trackCount", { count: homeQueue.length }) }}</span>
+          <span class="home-rail-pages font-medium text-muted">{{ queuePage }}/{{ queuePageTotal }}</span>
         </div>
         <div ref="queueRailHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
           <Virtualizer horizontal :data="queueRailIndexes" :item-size="railSlotW">
@@ -864,6 +964,7 @@ function onSlotBCard(card: ShellCard) {
                 @click="segA = segA === 'playlists' ? 'albums' : 'playlists'"
               >{{ segA === 'playlists' ? t("nav.playlists") : t("nav.albums") }}</button>
             </div>
+            <span class="home-rail-pages font-medium text-muted">{{ slotAPage }}/{{ slotAPageTotal }}</span>
           </div>
           <div ref="slotAHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rec-host--inline" :style="{ height: `${recCardW}px` }">
             <Virtualizer horizontal :data="slotAIndexes" :item-size="recSlotW">
@@ -900,6 +1001,7 @@ function onSlotBCard(card: ShellCard) {
                 @click="segB = segB === 'artists' ? 'years' : 'artists'"
               >{{ segB === 'artists' ? t("nav.artists") : t("nav.years") }}</button>
             </div>
+            <span class="home-rail-pages font-medium text-muted">{{ slotBPage }}/{{ slotBPageTotal }}</span>
           </div>
           <div ref="slotBHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
             <Virtualizer horizontal :data="slotBIndexes" :item-size="railSlotW">
@@ -934,6 +1036,7 @@ function onSlotBCard(card: ShellCard) {
                 @click="segC = segC === 'genres' ? 'tracks' : 'genres'"
               >{{ segC === 'genres' ? t("nav.genres") : t("nav.tracks") }}</button>
             </div>
+            <span v-if="segC === 'genres'" class="home-rail-pages font-medium text-muted">{{ slotCPage }}/{{ slotCPageTotal }}</span>
           </div>
           <div v-if="segC === 'genres'" ref="slotCGenreHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
             <Virtualizer horizontal :data="slotCGenreIndexes" :item-size="railSlotW">
