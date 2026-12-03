@@ -56,16 +56,21 @@ watch(addedSignature, refreshRecommended, { immediate: true });
  *  "recent" collection in the index-state playlist wall. */
 const recentTracks = computed(() => tracksForPaths(profile.recent, player.tracks));
 
-/** Home playlist rail: every user playlist, in profile order. */
-const homePlaylists = computed(() => profile.playlists);
 /** Home queue rail: the live play queue, in playback order. */
 const homeQueue = computed(() => player.queue);
-const playlistRailIndexes = computed(() => homePlaylists.value.map((_, i) => i));
 const queueRailIndexes = computed(() => homeQueue.value.map((_, i) => i));
 
-/** Home section toggles: only the daily recommendation keeps a layout toggle;
- *  its bleed/inset choice is persisted locally across restarts. */
+/** Empty-state names: a section that stays on screen with nothing to list shows
+ *  one placeholder card whose name is a kaomoji, not a sentence. */
+const EMPTY_REC_NAME = "(´･ω･`)";
+const EMPTY_QUEUE_NAME = "(´-ω-`)";
+
+/** Home section toggles: the daily recommendation keeps its bleed/inset choice;
+ *  the playlist and queue sections switch between rail and folded list from
+ *  their titles, exactly like the two home sections did before. */
 const REC_BLEED_KEY = "welkin.home.recBleedMode";
+const PLAYLIST_LIST_KEY = "welkin.home.playlistListMode";
+const QUEUE_LIST_KEY = "welkin.home.queueListMode";
 function readStoredFlag(key: string, fallback: boolean): boolean {
   const raw = localStorage.getItem(key);
   if (raw === null) return fallback;
@@ -76,6 +81,12 @@ function readStoredFlag(key: string, fallback: boolean): boolean {
 // last card aligns to the content right edge. Toggled from the section title.
 const recBleedMode = ref(readStoredFlag(REC_BLEED_KEY, true));
 watch(recBleedMode, (value) => localStorage.setItem(REC_BLEED_KEY, value ? "1" : "0"));
+// Folded-list alternatives for the playlist and queue rails; tapping the section
+// title flips the layout and the choice survives a restart.
+const playlistListMode = ref(readStoredFlag(PLAYLIST_LIST_KEY, false));
+const queueListMode = ref(readStoredFlag(QUEUE_LIST_KEY, false));
+watch(playlistListMode, (value) => localStorage.setItem(PLAYLIST_LIST_KEY, value ? "1" : "0"));
+watch(queueListMode, (value) => localStorage.setItem(QUEUE_LIST_KEY, value ? "1" : "0"));
 
 /** First nickname glyph for the home avatar; falls back to the person icon when unnamed. */
 const avatarInitial = computed(() => {
@@ -328,14 +339,17 @@ function cardsFrom(tracks: Track[], kind: GroupKind): ShellCard[] {
 
 const favoritesTracks = computed(() => tracksForPaths(profile.favorites, player.tracks));
 
+/** The three fixed collections: always present, never user-deletable. */
+const fixedPlaylistCards = computed<ShellCard[]>(() => [
+  { key: "favorites", title: t("nav.favorites"), subtitle: t("library.collections.trackCount", { count: favoritesTracks.value.length }), initial: "♥", color: "#e63946" },
+  { key: "recent", title: t("home.recent"), subtitle: t("library.collections.trackCount", { count: recentTracks.value.length }), initial: "⏱", color: "#ff6a00" },
+  { key: "added", title: t("home.recentlyAdded"), subtitle: t("library.collections.trackCount", { count: recentlyAdded.value.length }), initial: "+", color: "#16c79a" },
+]);
+
 /** Playlist wall: the three built-in collections, then user playlists, then a
  *  create-new card. */
 const playlistCards = computed<ShellCard[]>(() => {
-  const fixed: ShellCard[] = [
-    { key: "favorites", title: t("nav.favorites"), subtitle: t("library.collections.trackCount", { count: favoritesTracks.value.length }), initial: "♥", color: "#e63946" },
-    { key: "recent", title: t("home.recent"), subtitle: t("library.collections.trackCount", { count: recentTracks.value.length }), initial: "⏱", color: "#ff6a00" },
-    { key: "added", title: t("home.recentlyAdded"), subtitle: t("library.collections.trackCount", { count: recentlyAdded.value.length }), initial: "+", color: "#16c79a" },
-  ];
+  const fixed = fixedPlaylistCards.value;
   const custom: ShellCard[] = profile.playlists.map((playlist) => ({
     key: playlist.id,
     title: playlist.name,
@@ -346,6 +360,20 @@ const playlistCards = computed<ShellCard[]>(() => {
   const listed = [...fixed, ...custom].filter((c) => matchFields([c.title], needle.value));
   return needle.value ? listed : [...listed, create];
 });
+
+/** Home playlist rail: the fixed collections lead, then every user playlist in
+ *  profile order. The fixed three are what the rail is expected to always show,
+ *  so the section never disappears on an empty library. */
+const homePlaylistCards = computed<ShellCard[]>(() => [
+  ...fixedPlaylistCards.value,
+  ...profile.playlists.map((playlist) => ({
+    key: playlist.id,
+    title: playlist.name,
+    subtitle: t("library.collections.trackCount", { count: playlist.tracks.length }),
+    playlist,
+  })),
+]);
+const homePlaylistIndexes = computed(() => homePlaylistCards.value.map((_, i) => i));
 
 /** Resolve a built-in or user playlist to its tracks. */
 function playlistTracksByKey(key: string): Track[] {
@@ -829,8 +857,10 @@ function onSlotBCard(card: ShellCard) {
       </template>
 
       <template v-else-if="mode === 'overview'">
-      <!-- Daily recommendation: square cover cards on a horizontal rail. -->
-      <section v-if="recommended.length">
+      <!-- Daily recommendation: square cover cards on a horizontal rail; the
+           section stays on screen even with an empty library and then shows a
+           single placeholder card named with a kaomoji. -->
+      <section>
         <div class="home-mb-title home-mt-card flex items-center justify-between">
           <button
             type="button"
@@ -838,11 +868,12 @@ function onSlotBCard(card: ShellCard) {
             :title="recBleedMode ? t('home.recNoBleed') : t('home.recBleed')"
             @click="recBleedMode = !recBleedMode"
           >{{ t("home.dailyRecommend") }}</button>
-          <span class="home-rail-pages font-medium text-muted">{{ recPage }}/{{ recPageTotal }}</span>
+          <span v-if="recommended.length" class="home-rail-pages font-medium text-muted">{{ recPage }}/{{ recPageTotal }}</span>
         </div>
 
         <!-- Open rail: natural horizontal row on a baseline scroll host; virtualized horizontally. -->
         <div
+          v-if="recommended.length"
           ref="recOpenHost"
           class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto"
           :class="recBleedMode ? 'rec-host--bleed' : 'rec-host--inline'"
@@ -874,33 +905,71 @@ function onSlotBCard(card: ShellCard) {
             </template>
           </Virtualizer>
         </div>
+
+        <!-- Empty library: one placeholder cover, the name is a kaomoji. -->
+        <div v-else class="home-pb-rail flex" :style="{ height: `${recCardW}px` }">
+          <div
+            class="home-rec-card ak-clip-tr relative aspect-square shrink-0 overflow-hidden border border-line bg-surface"
+            :style="{ width: `${recCardW}px` }"
+          >
+            <span class="home-rec-initial absolute inset-0 grid place-items-center font-black text-dim">♪</span>
+            <div class="home-pad-cover absolute inset-x-0 bottom-0">
+              <p class="home-rec-title truncate font-semibold text-muted">{{ EMPTY_REC_NAME }}</p>
+            </div>
+          </div>
+        </div>
       </section>
 
-      <!-- Home playlists: square cover cards on a horizontal rail; tap opens the playlist. -->
-      <section v-if="homePlaylists.length">
+      <!-- Home playlists: the three fixed collections always lead the rail, then
+           user playlists; tapping the title flips rail <-> folded list. -->
+      <section>
         <div class="home-mb-title home-mt-section flex items-center justify-between">
-          <p class="home-section-title font-bold tracking-tight text-fg">{{ t("home.playlists") }}</p>
-          <span class="home-rail-pages font-medium text-muted">{{ playlistPage }}/{{ playlistPageTotal }}</span>
+          <button
+            type="button"
+            class="home-section-title font-bold tracking-tight text-fg transition-colors hover:text-accent"
+            :title="t('home.styleToggle')"
+            @click="playlistListMode = !playlistListMode"
+          >{{ t("home.playlists") }}</button>
+          <span v-if="!playlistListMode" class="home-rail-pages font-medium text-muted">{{ playlistPage }}/{{ playlistPageTotal }}</span>
         </div>
-        <div ref="playlistRailHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
-          <Virtualizer horizontal :data="playlistRailIndexes" :item-size="railSlotW">
+        <div v-if="playlistListMode" class="home-list-stack home-pb-rail">
+          <button
+            v-for="card in homePlaylistCards"
+            :key="`home-pl-row-${card.key}`"
+            type="button"
+            class="home-list-item flex w-full items-center text-left"
+            @click="onPlaylistCard(card)"
+          >
+            <div class="home-list-cover ak-clip-tr relative shrink-0 overflow-hidden" :style="{ backgroundColor: card.color ?? 'var(--accent)' }">
+              <PlaylistCover v-if="card.playlist" :playlist="card.playlist" :icon-size="16" class="h-full w-full" />
+              <span v-else class="home-list-initial absolute inset-0 grid place-items-center font-black text-white/90">{{ card.initial ?? card.title.charAt(0) }}</span>
+            </div>
+            <div class="home-list-caption min-w-0 flex-1">
+              <p class="home-card-title truncate font-medium">{{ card.title }}</p>
+              <p class="home-card-artist home-mt-caption truncate text-muted">{{ card.subtitle }}</p>
+            </div>
+          </button>
+        </div>
+        <div v-else ref="playlistRailHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
+          <Virtualizer horizontal :data="homePlaylistIndexes" :item-size="railSlotW">
             <template #default="{ item: i }">
-              <div v-if="homePlaylists[i]" :style="{ width: `${railSlotW}px` }">
+              <div v-if="homePlaylistCards[i]" :style="{ width: `${railSlotW}px` }">
                 <button
-                  :key="`home-pl-${homePlaylists[i]!.id}`"
+                  :key="`home-pl-${homePlaylistCards[i]!.key}`"
                   type="button"
                   class="home-rail-card flex shrink-0 cursor-pointer flex-col text-left"
                   :style="{ width: `${railCardW}px` }"
-                  @click="emit('openPlaylist', homePlaylists[i]!.id)"
+                  @click="onPlaylistCard(homePlaylistCards[i]!)"
                 >
                   <div class="flex justify-start">
-                    <div class="home-card-cover ak-clip-tr relative aspect-square overflow-hidden" :style="{ height: `${railCover}px` }">
-                      <PlaylistCover :playlist="homePlaylists[i]!" :icon-size="22" class="h-full w-full" />
+                    <div class="home-card-cover ak-clip-tr relative aspect-square overflow-hidden" :style="{ height: `${railCover}px`, backgroundColor: homePlaylistCards[i]!.color ?? 'var(--accent)' }">
+                      <PlaylistCover v-if="homePlaylistCards[i]!.playlist" :playlist="homePlaylistCards[i]!.playlist!" :icon-size="22" class="h-full w-full" />
+                      <span v-else class="home-card-initial absolute inset-0 grid place-items-center font-black text-white/90">{{ homePlaylistCards[i]!.initial ?? homePlaylistCards[i]!.title.charAt(0) }}</span>
                     </div>
                   </div>
                   <div class="home-mt-card w-full min-w-0">
-                    <p class="home-card-title truncate font-medium">{{ homePlaylists[i]!.name }}</p>
-                    <p class="home-card-artist truncate text-muted">{{ t("playlistsPage.count", { count: homePlaylists[i]!.tracks.length }) }}</p>
+                    <p class="home-card-title truncate font-medium">{{ homePlaylistCards[i]!.title }}</p>
+                    <p class="home-card-artist truncate text-muted">{{ homePlaylistCards[i]!.subtitle }}</p>
                   </div>
                 </button>
               </div>
@@ -909,13 +978,44 @@ function onSlotBCard(card: ShellCard) {
         </div>
       </section>
 
-      <!-- Play queue: the live queue in playback order; tap jumps within it. -->
-      <section v-if="homeQueue.length">
+      <!-- Play queue: the live queue in playback order; tapping the title flips
+           rail <-> folded list, an empty queue keeps a kaomoji placeholder. -->
+      <section>
         <div class="home-mb-title home-mt-section flex items-center justify-between">
-          <p class="home-section-title font-bold tracking-tight text-fg">{{ t("home.queue") }}</p>
-          <span class="home-rail-pages font-medium text-muted">{{ queuePage }}/{{ queuePageTotal }}</span>
+          <button
+            type="button"
+            class="home-section-title font-bold tracking-tight text-fg transition-colors hover:text-accent"
+            :title="t('home.styleToggle')"
+            @click="queueListMode = !queueListMode"
+          >{{ t("home.queue") }}</button>
+          <span v-if="!queueListMode && homeQueue.length" class="home-rail-pages font-medium text-muted">{{ queuePage }}/{{ queuePageTotal }}</span>
         </div>
-        <div ref="queueRailHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
+        <div v-if="queueListMode" class="home-list-stack home-pb-rail">
+          <article
+            v-for="(track, i) in homeQueue"
+            :key="`home-q-row-${track.id}`"
+            class="home-list-item flex w-full cursor-pointer items-center"
+            @click="playQueueAt(i)"
+            @pointerdown="onPressDown(track)"
+            @pointerup="onPressEnd"
+            @pointercancel="onPressEnd"
+            @pointerleave="onPressEnd"
+            @contextmenu.prevent="openContextMenu($event, track)"
+          >
+            <div class="home-list-cover ak-clip-tr relative shrink-0 overflow-hidden" :style="{ backgroundColor: track.color }">
+              <img v-if="track.cover" :src="track.cover" alt="" loading="lazy" decoding="async" class="absolute inset-0 h-full w-full object-cover" />
+              <LoaderCircle v-else-if="coverPending(track)" :size="18" :stroke-width="2" class="home-list-spinner absolute inset-0 m-auto animate-spin text-white/90" />
+              <span v-else class="home-list-initial absolute inset-0 grid place-items-center font-black text-white/90">{{ initial(track) }}</span>
+              <span v-if="isActive(track) && player.isPlaying" class="absolute home-eq-badge text-white"><span class="ak-eq"><i></i><i></i><i></i></span></span>
+              <span v-if="isHiRes(track)" class="home-list-hr absolute bg-amber-400/95 font-bold leading-none tracking-wide text-black">HR</span>
+            </div>
+            <div class="home-list-caption min-w-0 flex-1">
+              <p class="home-card-title truncate font-medium" :class="isActive(track) ? 'text-accent' : ''">{{ track.title }}</p>
+              <p class="home-card-artist home-mt-caption truncate text-muted">{{ track.artist }}</p>
+            </div>
+          </article>
+        </div>
+        <div v-else-if="homeQueue.length" ref="queueRailHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
           <Virtualizer horizontal :data="queueRailIndexes" :item-size="railSlotW">
             <template #default="{ item: i }">
               <div v-if="homeQueue[i]" :style="{ width: `${railSlotW}px` }">
@@ -947,6 +1047,20 @@ function onSlotBCard(card: ShellCard) {
               </div>
             </template>
           </Virtualizer>
+        </div>
+
+        <!-- Empty queue: one placeholder cover, the name is a kaomoji. -->
+        <div v-else class="home-pb-rail flex" :style="{ height: `${railCardH}px` }">
+          <div class="home-rail-card flex shrink-0 flex-col" :style="{ width: `${railCardW}px` }">
+            <div class="flex justify-start">
+              <div class="home-card-cover ak-clip-tr relative aspect-square overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
+                <span class="home-card-initial absolute inset-0 grid place-items-center font-black text-dim">♪</span>
+              </div>
+            </div>
+            <div class="home-mt-card w-full min-w-0">
+              <p class="home-card-title truncate font-medium text-muted">{{ EMPTY_QUEUE_NAME }}</p>
+            </div>
+          </div>
         </div>
       </section>
       </template>

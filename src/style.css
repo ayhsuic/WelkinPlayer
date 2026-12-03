@@ -519,6 +519,20 @@ html[data-accent="blue"] {
     padding: 0;
   }
 
+  /* Folded-list alternative for a home section: rows stack vertically inside the
+     content gutter, one row gap between them. Rows skip layout/paint while off
+     screen so a long queue stays cheap without a second virtualizer. */
+  .home-list-stack {
+    display: flex;
+    flex-direction: column;
+    gap: calc(var(--ch, 100vh) * 0.018 * var(--rail-scale, 1));
+  }
+
+  .home-list-stack > * {
+    content-visibility: auto;
+    contain-intrinsic-size: auto calc(var(--ch, 100vh) * 0.0833 * var(--rail-scale, 1));
+  }
+
   /* Caption column: takes the leftover row width; long titles truncate inside. */
   .home-list-caption {
     min-width: 0;
