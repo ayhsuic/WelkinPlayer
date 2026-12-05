@@ -597,7 +597,7 @@ listen<PlaybackSnapshot>("playback:changed", (event) => {
             <DownloadedView v-else-if="baseView === 'downloaded'" key="split-downloaded" @open-artist="openArtist" @open-album="openAlbum" />
             <PlaylistEditorView v-else-if="baseView === 'playlist-new'" key="split-playlist-new" :playlist-id="editingPlaylist" @done="onPlaylistSaved" @deleted="onPlaylistDeleted" @cancel="onPlaylistEditorCancel" />
           </template>
-          <SettingsView v-else-if="sheetTab === 'settings'" key="split-settings" v-model:theme="theme" v-model:accent="accent" @downloading="navigate('downloading')" @downloaded="navigate('downloaded')" @friendly-error="showError" />
+          <SettingsView v-else-if="sheetTab === 'settings'" key="split-settings" v-model:theme="theme" v-model:accent="accent" @downloading="navigate('downloading')" @downloaded="navigate('downloaded')" @friendly-error="showError" @select-tab="onTabSelect" />
           <MainPager v-else key="split-pager" :active="sheetTab" @select="onTabSelect">
             <template #home>
               <LibraryView :downloading-track-id="downloadingTrackId" @settings="openSettings" @navigate="navigate" @open-playlist="openUserPlaylist" @download-metadata="downloadMetadata" @edit-lyrics="editLyrics" @edit-info="editInfo" @show-info="showTrackInfo" @select-tab="onTabSelect" />
@@ -639,7 +639,7 @@ listen<PlaybackSnapshot>("playback:changed", (event) => {
           <DownloadingView v-else-if="baseView === 'downloading'" key="downloading" />
           <DownloadedView v-else-if="baseView === 'downloaded'" key="downloaded" @open-artist="openArtist" @open-album="openAlbum" />
           <PlaylistEditorView v-else-if="baseView === 'playlist-new'" key="playlist-new" :playlist-id="editingPlaylist" @done="onPlaylistSaved" @deleted="onPlaylistDeleted" @cancel="onPlaylistEditorCancel" />
-          <SettingsView v-else key="settings" v-model:theme="theme" v-model:accent="accent" @downloading="navigate('downloading')" @downloaded="navigate('downloaded')" @friendly-error="showError" />
+          <SettingsView v-else key="settings" v-model:theme="theme" v-model:accent="accent" @downloading="navigate('downloading')" @downloaded="navigate('downloaded')" @friendly-error="showError" @select-tab="onTabSelect" />
         </Transition>
       </main>
     </div>
@@ -657,7 +657,7 @@ listen<PlaybackSnapshot>("playback:changed", (event) => {
       </template>
 
       <!-- The main tab pages, swipeable in a horizontal pager. -->
-      <SettingsView v-else-if="sheetTab === 'settings'" key="sheet-settings" v-model:theme="theme" v-model:accent="accent" @downloading="navigate('downloading')" @downloaded="navigate('downloaded')" @friendly-error="showError" />
+      <SettingsView v-else-if="sheetTab === 'settings'" key="sheet-settings" v-model:theme="theme" v-model:accent="accent" @downloading="navigate('downloading')" @downloaded="navigate('downloaded')" @friendly-error="showError" @select-tab="onTabSelect" />
       <MainPager v-else key="sheet-pager" :active="sheetTab" @select="onTabSelect">
         <template #home>
           <LibraryView :downloading-track-id="downloadingTrackId" @settings="openSettings" @navigate="navigate" @open-playlist="openUserPlaylist" @download-metadata="downloadMetadata" @edit-lyrics="editLyrics" @edit-info="editInfo" @show-info="showTrackInfo" @select-tab="onTabSelect" />
