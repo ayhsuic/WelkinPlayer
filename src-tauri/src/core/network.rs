@@ -28,7 +28,14 @@ impl NetworkStatus {
     };
 }
 
-/// Classify the active network through the Android bridge.
+/// Classify the active network.
 pub fn status() -> NetworkStatus {
-    crate::platform::android::network_status()
+    #[cfg(target_os = "android")]
+    {
+        crate::platform::android::network_status()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        NetworkStatus::UNMETERED
+    }
 }

@@ -47,6 +47,17 @@ pub fn playback_reorder(
     Ok(())
 }
 
+/// Queue tracks to play immediately after the current one ("Play next").
+#[tauri::command]
+pub fn playback_play_next(
+    context: State<PlaybackContext>,
+    keys: Vec<String>,
+    cached_only: Option<bool>,
+) -> Result<(), AppError> {
+    context.play_next(&keys, cached_only.unwrap_or(false));
+    Ok(())
+}
+
 /// Select a track by its index in the current (possibly shuffled) queue.
 #[tauri::command]
 pub fn playback_select(context: State<PlaybackContext>, index: i64) -> Result<(), AppError> {
@@ -107,16 +118,6 @@ pub fn playback_set_shuffle(context: State<PlaybackContext>, on: bool) -> Result
 #[tauri::command]
 pub fn playback_cycle_repeat(context: State<PlaybackContext>) -> Result<(), AppError> {
     context.cycle_repeat();
-    Ok(())
-}
-
-/// Set repeat mode explicitly (direct play-mode selection).
-#[tauri::command]
-pub fn playback_set_repeat(
-    context: State<PlaybackContext>,
-    mode: crate::playback::context::RepeatMode,
-) -> Result<(), AppError> {
-    context.set_repeat(mode);
     Ok(())
 }
 

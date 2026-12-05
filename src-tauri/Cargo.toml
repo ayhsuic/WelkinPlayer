@@ -1,6 +1,6 @@
 [package]
 name = "welkinplayer"
-version = "1.3.0-alt.1"
+version = "1.8.0-alt.1"
 description = "A Tauri App"
 authors = ["Atemukesu"]
 license = "GPL-3.0-only"
@@ -20,12 +20,12 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "3.0.0-alpha.4", features = [] }
 
 [dependencies]
-# The webview runtime: Tauri 3 depends on a runtime crate directly and picks it
-# at startup. The Android build uses wry's mobile backend.
-tauri = { version = "3.0.0-alpha.5", features = ["protocol-asset", "image-png"] }
+# The webview runtime is no longer a feature of `tauri`: since Tauri 3 the app
+# depends on a runtime crate directly and picks it at startup. Linux uses CEF
+# (see the target-specific dependencies below), every other target uses wry.
+tauri = { version = "3.0.0-alpha.5", features = ["protocol-asset", "tray-icon", "image-png"] }
 tauri-plugin-opener = "3.0.0-alpha.3"
 tauri-plugin-store = "3.0.0-alpha.3"
-tauri-runtime-wry = { version = "3.0.0-alpha.5" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -34,8 +34,14 @@ log = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking", "json"] }
 quick-xml = "0.37"
 percent-encoding = "2"
+# QQ's word-by-word lyrics arrive zlib-compressed after a custom DES pass.
+flate2 = "1"
+# Provider name matching and the QRC/background-lyric heuristics.
+regex = "1"
 # Bounded concurrency for the recursive PROPFIND library walk.
 futures-util = "0.3"
+# Backoff sleep for transient WebDAV retries (the runtime itself comes from Tauri).
+tokio = { version = "1", features = ["time"] }
 # Zeroes the stored WebDAV password when the client is dropped.
 zeroize = "1"
 # Audio metadata parsing reads only the file head (HTTP Range), never the whole file.
@@ -46,32 +52,88 @@ base64 = "0.22"
 urlencoding = "2"
 # Content-addressed naming for standalone playlist cover files.
 sha2 = "0.10"
+# Verifies developer-issued Pro activation codes (Ed25519-signed JWTs).
+ed25519-dalek = "2"
+# Cryptographically secure random bytes for the install identifier.
+getrandom = "0.2"
 # Enumerate installed font families for the lyrics font picker (loads the
 # platform font directories and parses each font's name table).
 fontdb = "0.24.0"
 # SemVer comparison for update checks and the cumulative changelog range.
 semver = "1"
 # Smart transitions reuse an existing pure-DSP implementation instead of
-# hand-writing BPM/key/loudness analysis and crossfade-point selection. It has
-# no C/FFmpeg dependency (only `thiserror`) and uses Rust 2024.
-automix = "2.0.1"
+# hand-writing BPM/key/loudness analysis and crossfade-point selection.
+# Vendored because upstream declares `cargo:rustc-link-lib=rubberband` in its
+# build script even though analysis needs no native library; the vendored copy
+# drops that link and its unused mixer module. See vendor/automix/Cargo.toml.
+automix = { path = "vendor/automix" }
 # Exact Held-Karp TSP solver used to order a playlist for the smoothest chain of
 # transitions. Exact up to 20 nodes, which covers ordinary playlists.
 held-karp-core = "0.1.1"
 
-# Audio decoding/rendering: `cpal` drives Oboe (AAudio / OpenSL ES) on Android,
-# so there is no hand-written JNI. `symphonia-all` covers mp3/flac/vorbis/wav/
-# aac/mp4; `symphonia-alac` adds ALAC. `cpal-shared-stdcxx` links the NDK's
-# shared libc++ that the Tauri Android app already ships.
+# Password storage uses the platform-native keychain. Each backend is enabled
+# only for its own target so we never compile another OS's dependencies.
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+# Linux MPRIS system media controls. souvlaki's default `dbus-crossroads`
+# backend blocks in `Connection::process(Duration::from_millis(1000))` after
+# every event, so a `set_playback`/`set_metadata` queued from the engine tick can
+# sit for up to a second before it reaches the bus — the 1-2 s play/pause lag.
+# The pure-Rust `zbus` backend polls its channel every 10 ms with no blocking
+# `process`, so updates land in ~1 ms (measured).
+souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] }
+# Linux runs on the Chromium Embedded Framework instead of the system
+# WebKitGTK webview, so the app no longer links webkit2gtk at all. The CEF
+# binary distribution is downloaded by the `cef` crate on the first build and
+# bundled next to the app by the Tauri CLI.
+tauri-runtime-cef = { version = "3.0.0-alpha.6" }
+# rfd's GTK backend pumps the default GLib main context on its own thread, which
+# aborts the CEF browser process after the dialog closes. The XDG portal backend
+# runs out of process over D-Bus instead.
+tauri-plugin-dialog = { version = "3.0.0-alpha.4", default-features = false, features = ["xdg-portal"] }
+# The desktop-lyric overlay is a CEF off-screen browser: the runtime hands over
+# the painted BGRA frame and we composite it into the GTK4 window ourselves (see
+# `src/platform/linux/desktop_lyric.rs`). `Cef::on_window_event` speaks in this
+# crate's winit types, and the compositing uses GTK4's texture/snapshot API.
+winit = { version = "0.31.0-beta.3", package = "tauri-winit", default-features = false }
+gtk = { version = "0.11.5", package = "gtk4" }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tauri-runtime-wry = { version = "3.0.0-alpha.5" }
+tauri-plugin-dialog = "3.0.0-alpha.4"
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+# System media controls on desktop: Windows SMTC and macOS Now Playing. Android
+# implements its own native MediaSession, so the crate is only pulled in for the
+# desktop targets; Linux enables it (with a different backend) below.
+souvlaki = "0.8"
+# Signed, per-platform updates published as GitHub release assets. Desktop only:
+# Android queries the GitHub Releases API and downloads the APK manually instead.
+tauri-plugin-updater = "3.0.0-alpha.3"
+
+# Audio decoding/rendering is shared by the desktop and Android targets: `cpal`
+# drives WASAPI / CoreAudio / ALSA on desktop and Oboe (AAudio / OpenSL ES) on
+# Android, so there is no hand-written JNI. `symphonia-all` covers
+# mp3/flac/vorbis/wav/aac/mp4; `symphonia-alac` adds ALAC. `cpal-shared-stdcxx`
+# links the NDK's shared libc++ that the Tauri Android app already ships.
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", target_os = "android"))'.dependencies]
 # rodio 0.21 owns the decode path again: `Decoder::builder().with_byte_len(len)`
 # reports the real stream length to Symphonia, which is what its demuxers need to
-# seek. The `flac`/`mp3`/`mp4`/`vorbis`/`wav` meta-features pull the matching
-# Symphonia demuxer+codec pairs; `symphonia-alac` adds ALAC. `playback` enables
-# the cpal output stream.
+# seek (rodio 0.20 hardcoded `byte_len() == None`, so every FLAC seek fell back to
+# re-decoding from sample 0). The `flac`/`mp3`/`mp4`/`vorbis`/`wav` meta-features
+# pull the matching Symphonia demuxer+codec pairs; `symphonia-alac` adds ALAC.
+# `playback` enables the cpal output stream.
 rodio = { version = "0.21", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav", "symphonia-alac", "symphonia-adpcm", "cpal-shared-stdcxx"] }
 # Pitch-preserving playback-speed changes (WSOLA time-stretch). Pure Rust, so
 # it cross-compiles to Android with no extra C/C++ toolchain.
 wsola = "0.2"
+rustfft = "6"
 # Lock-free single-producer/single-consumer audio transport. The producer
 # stays on the decode worker and the consumer is owned by RingSource.
 rtrb = "0.3"

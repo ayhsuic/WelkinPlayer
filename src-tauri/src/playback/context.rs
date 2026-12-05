@@ -15,6 +15,8 @@
 //! a mirror: it sends intent commands and renders the `playback:changed` event.
 
 use std::sync::Mutex;
+// `Duration` is only needed by the Android media-control poller below.
+#[cfg(target_os = "android")]
 use std::time::Duration;
 use std::time::Instant;
 
@@ -56,17 +58,64 @@ pub struct PlaybackTransition {
     /// Linear gain for the incoming deck during the overlap (loudness match).
     #[serde(default = "unity")]
     pub in_gain: f32,
+    /// Normalised handoff point inside the overlap.
+    #[serde(default = "half")]
+    pub handoff: f32,
+    /// `crossfade`, `beatMix` or `filterCut`.
+    #[serde(default = "default_technique")]
+    pub technique: String,
+    /// Seconds after handover over which the beat match is ramped back.
+    #[serde(default)]
+    pub tempo_ramp_secs: f32,
 }
 
 fn unity() -> f32 {
     1.0
 }
 
+fn half() -> f32 {
+    0.5
+}
+
+fn default_technique() -> String {
+    "crossfade".to_string()
+}
+
 /// How long before the Mix Out point the incoming deck is opened and prefilled.
 const CROSSFADE_PREPARE_LEAD_SECS: f64 = 8.0;
+/// Ceiling for the preparation lead. A long blend is prepared further ahead,
+/// but holding a decoded remote stream open for longer than this buys nothing:
+/// the incoming ring only keeps a couple of seconds of audio anyway.
+const CROSSFADE_MAX_PREPARE_LEAD_SECS: f64 = 20.0;
 /// Plans discovered later than this fall back to the sequential fade instead of
 /// trying to open a remote stream at the last moment.
 const CROSSFADE_MIN_LEAD_SECS: f64 = 0.4;
+/// Length of the sequential fade-out used when no second deck is available.
+/// It is intentionally short: a long fade into silence followed by a load gap
+/// sounds worse than a quick, clean handoff.
+const FALLBACK_FADE_SECS: f64 = 2.5;
+
+/// How far ahead the incoming deck should be opened for a blend of this length.
+///
+/// Longer blends need their second deck ready earlier, so the lead grows with
+/// the plan instead of staying at the old fixed eight seconds. This is what
+/// keeps an 8–16 bar mix on the real overlapping path instead of degrading to
+/// the fade-out / load / fade-in fallback at the last moment.
+fn prepare_lead(blend_secs: f64) -> f64 {
+    (blend_secs.max(0.0) + CROSSFADE_PREPARE_LEAD_SECS)
+        .clamp(CROSSFADE_PREPARE_LEAD_SECS, CROSSFADE_MAX_PREPARE_LEAD_SECS)
+}
+
+/// Fade-out length for the sequential fallback path. Capped by
+/// [`FALLBACK_FADE_SECS`] and by whatever is actually left in the track.
+fn fallback_fade_secs(blend_secs: f64, track_duration: f64, position: f64) -> f64 {
+    let cap = blend_secs.clamp(0.35, FALLBACK_FADE_SECS);
+    if track_duration > 0.5 {
+        cap.min((track_duration - position).max(0.35))
+    } else {
+        cap
+    }
+}
 
 /// The transition envelope currently in flight.
 enum FadePhase {
@@ -81,6 +130,12 @@ enum FadePhase {
         blend_secs: f64,
         tempo_ratio: f32,
         in_gain: f32,
+        /// Normalised handoff for the engine envelope.
+        handoff: f32,
+        /// The plan wants a high-pass filter cut instead of a beat match.
+        filter_cut: bool,
+        /// Seconds the incoming deck takes to return to natural tempo.
+        tempo_ramp_secs: f32,
         token: u64,
         failed: bool,
     },
@@ -129,6 +184,8 @@ struct TransitionRuntime {
     phase: FadePhase,
     /// Monotonic token so a late preparation result cannot start a stale fade.
     crossfade_token: u64,
+    /// Last status pushed to the UI, so unchanged ticks stay silent.
+    last_status: Option<TransitionStatus>,
 }
 
 fn track_key(item: &QueueItem) -> String {
@@ -183,6 +240,45 @@ pub struct ContextSnapshot {
     /// When true the queue is pinned to the analysed smart-transition order:
     /// shuffle is ignored and the order never reshuffles.
     pub order_locked: bool,
+}
+
+/// Live crossfade state pushed on `playback:transition`.
+///
+/// Kept separate from [`ContextSnapshot`]: the queue does not change during a
+/// fade, and this payload is emitted at the fast tick rate so the UI can drive
+/// a progress animation. `active` is only true for a real smart transition
+/// (`preparing` while the second deck opens, `crossfading` while both play);
+/// the sequential fallback is deliberately not advertised as one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransitionStatus {
+    pub active: bool,
+    /// `idle`, `preparing` or `crossfading`.
+    pub phase: &'static str,
+    /// Envelope progress, `0..=1`. Zero while preparing.
+    pub progress: f32,
+    /// Track key of the outgoing deck.
+    pub from: String,
+    /// Track key of the incoming deck.
+    pub to: String,
+    /// Fade length in seconds.
+    pub blend_secs: f32,
+    /// Seconds until the fade starts; zero once it is running.
+    pub starts_in: f32,
+}
+
+impl TransitionStatus {
+    fn inactive() -> Self {
+        Self {
+            active: false,
+            phase: "idle",
+            progress: 0.0,
+            from: String::new(),
+            to: String::new(),
+            blend_secs: 0.0,
+            starts_in: 0.0,
+        }
+    }
 }
 
 /// The mutable playback context, guarded by a single mutex. All intent commands
@@ -422,6 +518,25 @@ impl PlaybackContext {
         self.emit(snapshot);
     }
 
+    /// Resume after a transient audio interruption (phone call, assistant,
+    /// another app taking focus). The OS may have disconnected the output
+    /// stream while we were paused, so force a rebuild before resuming; merely
+    /// clearing the pause flag would leave the silent, dead stream in place.
+    pub fn resume_after_interruption(&self) {
+        self.reset_transition();
+        let mut inner = self.inner.lock().unwrap();
+        inner.playing = true;
+        let snapshot = self.snapshot_locked(&inner);
+        drop(inner);
+        if self.current_loaded() {
+            let _ = self.engine.send(Command::Rebuild);
+            let _ = self.engine.send(Command::Play);
+        } else {
+            self.apply_current(true);
+        }
+        self.emit(snapshot);
+    }
+
     /// Explicit pause.
     pub fn pause(&self) {
         self.reset_transition();
@@ -451,6 +566,7 @@ impl PlaybackContext {
     pub fn apply_control(&self, action: &str, value: Option<f64>) {
         match action {
             "play" => self.play(),
+            "resume" => self.resume_after_interruption(),
             "pause" => self.pause(),
             "toggle" => self.toggle(),
             "next" => self.next(),
@@ -675,11 +791,15 @@ impl PlaybackContext {
         self.emit(snapshot);
     }
 
-    /// Set repeat mode explicitly (used for direct play-mode selection).
+    /// Set repeat mode explicitly (used by the fork's play-mode picker).
     ///
-    /// Entering repeat-one also clears shuffle and restores the base order,
-    /// matching the cycle semantics in [`Self::cycle_repeat`].
+    /// Same normalisation as [`Self::cycle_repeat`]: `one` turns shuffle off,
+    /// because "repeat one" and "shuffle" cannot both apply.
     pub fn set_repeat(&self, mode: RepeatMode) {
+        if self.inner.lock().unwrap().repeat == mode {
+            return;
+        }
+        self.reset_transition();
         let mut inner = self.inner.lock().unwrap();
         inner.repeat = mode;
         if mode == RepeatMode::One && inner.shuffle {
@@ -839,6 +959,79 @@ impl PlaybackContext {
         self.set_transition_plans(Vec::new());
     }
 
+    /// Queue tracks to play immediately after the current one ("Play next").
+    ///
+    /// A track that is already queued is *moved* to the slot after the current
+    /// one instead of being duplicated, so choosing play-next for a song further
+    /// down pulls it forward. When nothing is queued yet, the request starts a
+    /// new queue from these tracks and plays the first one.
+    pub fn play_next(&self, keys: &[String], cached_only: bool) {
+        let mut items = Self::items_from_keys(keys);
+        if cached_only {
+            items = self.cached_items(items);
+        }
+        if items.is_empty() {
+            return;
+        }
+        let mut inner = self.inner.lock().unwrap();
+        if inner.queue.is_empty() {
+            inner.cached_only = cached_only;
+            inner.base_queue = items.clone();
+            inner.queue = items;
+            inner.index = 0;
+            inner.playing = true;
+            let snapshot = self.snapshot_locked(&inner);
+            drop(inner);
+            self.apply_current(true);
+            self.emit(snapshot);
+            return;
+        }
+        let current = inner
+            .index
+            .try_into()
+            .ok()
+            .filter(|&i: &usize| i < inner.queue.len())
+            .map(|i| inner.queue[i].clone());
+        // The playing track is already "next" in the sense that matters here;
+        // never duplicate it. Everything else is removed from wherever it sits
+        // and re-inserted directly after the current item.
+        let targets: Vec<QueueItem> = items
+            .into_iter()
+            .filter(|item| current.as_ref() != Some(item))
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        fn insert_after(
+            list: &mut Vec<QueueItem>,
+            current: Option<&QueueItem>,
+            targets: &[QueueItem],
+        ) {
+            list.retain(|item| !targets.contains(item));
+            let at = current
+                .and_then(|current| list.iter().position(|item| item == current))
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            for (offset, item) in targets.iter().enumerate() {
+                list.insert((at + offset).min(list.len()), item.clone());
+            }
+        }
+        insert_after(&mut inner.queue, current.as_ref(), &targets);
+        insert_after(&mut inner.base_queue, current.as_ref(), &targets);
+        if inner.base_queue.is_empty() {
+            inner.base_queue = inner.queue.clone();
+        }
+        inner.index = current
+            .and_then(|current| inner.queue.iter().position(|item| item == &current))
+            .map(|i| i as i64)
+            .unwrap_or(0);
+        let snapshot = self.snapshot_locked(&inner);
+        drop(inner);
+        // Queueing does not change what is currently loaded; only the upcoming
+        // order is emitted so the UI's "Next up" list updates immediately.
+        self.emit(snapshot);
+    }
+
     /// Reorder the current queue in place, keeping the playing track.
     ///
     /// Used when smart transitions are switched on mid-playback: the queue was
@@ -900,9 +1093,20 @@ impl PlaybackContext {
         // Invalidate any in-flight preparation and stop a live crossfade; the
         // engine restores the audible deck to unity through its gain ramp.
         runtime.crossfade_token = runtime.crossfade_token.wrapping_add(1);
+        let was_active = runtime
+            .last_status
+            .as_ref()
+            .map(|status| status.active)
+            .unwrap_or(false);
+        runtime.last_status = Some(TransitionStatus::inactive());
         drop(runtime);
         let _ = self.engine.send(Command::CancelCrossfade);
         self.engine.shared().set_transition_gain(1.0);
+        // `on_tick` only runs while playing, so a seek/stop during a paused
+        // fade would otherwise leave the indicator on screen forever.
+        if was_active {
+            self.emit_transition(&TransitionStatus::inactive());
+        }
     }
 
     /// Drive the smart-transition envelope. Called from the engine events thread
@@ -956,13 +1160,7 @@ impl PlaybackContext {
                     Some(plan) => {
                         let start = plan.out_at.max(0.0);
                         let remaining = start - position;
-                        let duration = if track_duration > 0.5 {
-                            plan.blend_secs
-                                .min((track_duration - position).max(0.0))
-                                .clamp(0.35, 30.0)
-                        } else {
-                            plan.blend_secs.clamp(0.35, 30.0)
-                        };
+                        let filter_cut = plan.technique.eq_ignore_ascii_case("filterCut");
                         if position + 0.02 >= start {
                             // If the user seeks past the Mix Out point, shrink
                             // the fade to whatever time is actually left so it
@@ -972,13 +1170,18 @@ impl PlaybackContext {
                                 to: plan.to,
                                 elapsed: 0.0,
                                 last_tick: Instant::now(),
-                                duration,
+                                duration: fallback_fade_secs(
+                                    plan.blend_secs,
+                                    track_duration,
+                                    position,
+                                ),
                                 in_at: plan.in_at.max(0.0),
                             }
                         } else if remaining > CROSSFADE_MIN_LEAD_SECS {
-                            // Request the second deck only once the lead window
-                            // is reached; token 0 means "not requested yet".
-                            let token = if remaining <= CROSSFADE_PREPARE_LEAD_SECS {
+                            // Request the second deck as soon as the lead window
+                            // for this blend is reached; token 0 means "not
+                            // requested yet".
+                            let token = if remaining <= prepare_lead(plan.blend_secs) {
                                 let token = runtime.crossfade_token.wrapping_add(1);
                                 runtime.crossfade_token = token;
                                 if let Some((source_id, path)) =
@@ -990,6 +1193,7 @@ impl PlaybackContext {
                                         path,
                                         in_at: plan.in_at.max(0.0),
                                         tempo_ratio: plan.tempo_ratio,
+                                        tempo_ramp_secs: plan.tempo_ramp_secs,
                                     });
                                 }
                                 token
@@ -1004,6 +1208,9 @@ impl PlaybackContext {
                                 blend_secs: plan.blend_secs,
                                 tempo_ratio: plan.tempo_ratio,
                                 in_gain: plan.in_gain,
+                                handoff: plan.handoff,
+                                filter_cut,
+                                tempo_ramp_secs: plan.tempo_ramp_secs,
                                 token,
                                 failed: false,
                             }
@@ -1017,6 +1224,9 @@ impl PlaybackContext {
                                 blend_secs: plan.blend_secs,
                                 tempo_ratio: plan.tempo_ratio,
                                 in_gain: plan.in_gain,
+                                handoff: plan.handoff,
+                                filter_cut,
+                                tempo_ramp_secs: plan.tempo_ramp_secs,
                                 token: 0,
                                 failed: true,
                             }
@@ -1033,6 +1243,9 @@ impl PlaybackContext {
                 blend_secs,
                 tempo_ratio,
                 in_gain,
+                handoff,
+                filter_cut,
+                tempo_ramp_secs,
                 token,
                 mut failed,
             } => {
@@ -1046,12 +1259,15 @@ impl PlaybackContext {
                         shared.take_crossfade_state(CrossfadeState::Failed);
                         failed = true;
                     }
-                    if position + 0.02 >= out_at {
+                    if position + 1e-3 >= out_at {
                         if !failed && state == CrossfadeState::Ready {
                             let _ = self.engine.send(Command::StartCrossfade {
                                 token,
                                 blend_secs,
                                 in_gain,
+                                out_at,
+                                handoff,
+                                filter_cut,
                             });
                             FadePhase::Crossfading {
                                 from,
@@ -1066,13 +1282,8 @@ impl PlaybackContext {
                             // sequential fade from the current position.
                             let _ = self.engine.send(Command::CancelCrossfade);
                             shared.set_transition_gain(1.0);
-                            let duration = if track_duration > 0.5 {
-                                blend_secs
-                                    .min((track_duration - position).max(0.0))
-                                    .clamp(0.35, 30.0)
-                            } else {
-                                blend_secs.clamp(0.35, 30.0)
-                            };
+                            let duration =
+                                fallback_fade_secs(blend_secs, track_duration, position);
                             FadePhase::Out {
                                 from,
                                 to,
@@ -1089,7 +1300,7 @@ impl PlaybackContext {
                     } else if !failed && token == 0 {
                         let remaining = out_at - position;
                         if remaining > CROSSFADE_MIN_LEAD_SECS
-                            && remaining <= CROSSFADE_PREPARE_LEAD_SECS
+                            && remaining <= prepare_lead(blend_secs)
                         {
                             // Entered the lead window: request the second deck.
                             let token = runtime.crossfade_token.wrapping_add(1);
@@ -1101,6 +1312,7 @@ impl PlaybackContext {
                                     path,
                                     in_at,
                                     tempo_ratio,
+                                    tempo_ramp_secs,
                                 });
                             }
                             FadePhase::Preparing {
@@ -1111,6 +1323,9 @@ impl PlaybackContext {
                                 blend_secs,
                                 tempo_ratio,
                                 in_gain,
+                                handoff,
+                                filter_cut,
+                                tempo_ramp_secs,
                                 token,
                                 failed: false,
                             }
@@ -1124,6 +1339,9 @@ impl PlaybackContext {
                                 blend_secs,
                                 tempo_ratio,
                                 in_gain,
+                                handoff,
+                                filter_cut,
+                                tempo_ramp_secs,
                                 token: 0,
                                 failed: true,
                             }
@@ -1136,6 +1354,9 @@ impl PlaybackContext {
                                 blend_secs,
                                 tempo_ratio,
                                 in_gain,
+                                handoff,
+                                filter_cut,
+                                tempo_ramp_secs,
                                 token: 0,
                                 failed: false,
                             }
@@ -1149,6 +1370,9 @@ impl PlaybackContext {
                             blend_secs,
                             tempo_ratio,
                             in_gain,
+                            handoff,
+                            filter_cut,
+                            tempo_ramp_secs,
                             token,
                             failed,
                         }
@@ -1182,15 +1406,10 @@ impl PlaybackContext {
                             let _ = self.engine.send(Command::CancelCrossfade);
                             shared.set_transition_gain(1.0);
                             // The second deck could not take over: finish with
-                            // the sequential fade so the next track still
+                            // the short sequential fade so the next track still
                             // enters at its Mix In point.
-                            let duration = if track_duration > 0.5 {
-                                blend_secs
-                                    .min((track_duration - position).max(0.0))
-                                    .clamp(0.35, 30.0)
-                            } else {
-                                blend_secs.clamp(0.35, 30.0)
-                            };
+                            let duration =
+                                fallback_fade_secs(blend_secs, track_duration, position);
                             FadePhase::Out {
                                 from,
                                 to,
@@ -1326,6 +1545,53 @@ impl PlaybackContext {
                 }
             }
         };
+        // Publish the live fade so the UI can show a progress indicator. Only
+        // real smart transitions are advertised: `Preparing` before the second
+        // deck is actually requested (token 0) and the `Out`/`In` fallback stay
+        // idle, so the label never claims a smart mix that is not happening.
+        let status = match &runtime.phase {
+            FadePhase::Preparing {
+                from,
+                to,
+                out_at,
+                blend_secs,
+                token,
+                failed,
+                ..
+            } if *token != 0 && !*failed => TransitionStatus {
+                active: true,
+                phase: "preparing",
+                progress: 0.0,
+                from: from.clone(),
+                to: to.clone(),
+                blend_secs: *blend_secs as f32,
+                starts_in: ((out_at - position).max(0.0) as f32).ceil(),
+            },
+            FadePhase::Crossfading {
+                from,
+                to,
+                blend_secs,
+                ..
+            } => {
+                let progress = shared.fade_progress().unwrap_or(0.0);
+                TransitionStatus {
+                    active: true,
+                    phase: "crossfading",
+                    // Two decimals is enough for the bar and keeps the event
+                    // rate around 10 Hz instead of one per tick.
+                    progress: (progress * 100.0).round() / 100.0,
+                    from: from.clone(),
+                    to: to.clone(),
+                    blend_secs: *blend_secs as f32,
+                    starts_in: 0.0,
+                }
+            }
+            _ => TransitionStatus::inactive(),
+        };
+        let status_changed = runtime.last_status.as_ref() != Some(&status);
+        if status_changed {
+            runtime.last_status = Some(status.clone());
+        }
         drop(runtime);
 
         if let Some(to) = handover {
@@ -1344,6 +1610,10 @@ impl PlaybackContext {
                     position_secs: in_at,
                 });
             }
+        }
+
+        if status_changed {
+            self.emit_transition(&status);
         }
     }
 
@@ -1527,13 +1797,21 @@ impl PlaybackContext {
             let _ = app.emit("playback:changed", snapshot);
         }
     }
+
+    /// Push live smart-transition progress to the webview.
+    fn emit_transition(&self, status: &TransitionStatus) {
+        if let Some(app) = self.engine.shared().app_handle() {
+            let _ = app.emit("playback:transition", status);
+        }
+    }
 }
 
 /// Poll the native Android MediaSession action queue and drive the context.
 ///
-/// Drain the native MediaSession action queue. The webview cannot be relied
-/// upon to poll (it is throttled or killed in the background), so the Rust
-/// event thread does it instead.
+/// On Android the webview cannot be relied upon to poll (it is throttled or
+/// killed in the background), so the Rust event thread does it instead. It is a
+/// no-op on non-Android targets (the native bridge is not compiled in).
+#[cfg(target_os = "android")]
 pub fn drain_media_control(app: &AppHandle) {
     let raw = match crate::platform::android::media_control_take_control() {
         Ok(Some(raw)) => raw,
@@ -1558,17 +1836,26 @@ pub fn drain_media_control(app: &AppHandle) {
     context.apply_control(&action, value);
 }
 
-/// Begin a lightweight timer that drains the native MediaSession queue.
+/// Begin a lightweight timer that drains the Android MediaSession queue.
 ///
-/// Spawned once at startup; lives for the process.
+/// Spawned once at startup; only does work on Android. Lives for the process.
+#[cfg(target_os = "android")]
 pub fn start_media_control_poller(app: AppHandle) {
     if let Err(error) = std::thread::Builder::new()
         .name("welkin-media-control".to_string())
         .spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(250));
+            // 100 ms keeps a lock-screen pause or an unplugged-headphone
+            // ACTION_AUDIO_BECOMING_NOISY ahead of the speaker reroute.
+            std::thread::sleep(Duration::from_millis(100));
             drain_media_control(&app);
         })
     {
         log::error!("failed to start media-control poller: {error}");
     }
 }
+
+/// On non-Android targets there is nothing to poll; the OS media controls feed
+/// the webview (desktop) through souvlaki events, which the webview forwards to
+/// the Rust context commands. Provide a no-op so callers need no cfg.
+#[cfg(not(target_os = "android"))]
+pub fn start_media_control_poller(_app: AppHandle) {}

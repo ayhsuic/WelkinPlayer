@@ -8,18 +8,24 @@
 //! submodules (e.g. [`webdav`]) and are registered in `run()` via
 //! `tauri::generate_handler!`.
 
+pub mod compat;
 pub mod covers;
 pub mod neteasecover;
 pub mod qqcover;
+pub mod desktop_lyric;
 pub mod editor;
 pub mod fonts;
+pub mod license;
 pub mod lyrics;
 pub mod media;
 pub mod playback;
 pub mod profile;
 pub mod sort;
 pub mod sources;
+pub mod sponsor;
+#[cfg(any(desktop, target_os = "android"))]
 pub mod smart_transition;
+pub mod update;
 pub mod webdav;
 
 use crate::core::error::AppError;

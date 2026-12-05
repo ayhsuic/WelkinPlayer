@@ -10,16 +10,23 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
 import android.util.Base64
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 
 /**
@@ -34,6 +41,58 @@ import org.json.JSONObject
  */
 class MediaPlaybackService : Service() {
     private var session: MediaSession? = null
+    private var audioManager: AudioManager? = null
+    private var focusRequest: AudioFocusRequest? = null
+    /** Whether the OS currently grants us audio focus. */
+    private var focusHeld = false
+    /** The last play/pause state pushed from Rust. */
+    private var lastPlaying = false
+    /** True when focus loss paused us and focus gain should resume. */
+    private var resumeAfterFocusGain = false
+    private var noisyReceiverRegistered = false
+
+    /**
+     * Android broadcasts this just before audio is rerouted to the built-in
+     * speaker (wired headset unplugged, A2DP sink disconnected). Pause so the
+     * music does not suddenly blast out of the phone speaker.
+     */
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+            // Do not auto-resume after a headphone disconnect: the user chose
+            // to remove the output, not to pause temporarily.
+            resumeAfterFocusGain = false
+            if (lastPlaying) MediaControlBridge.control(actionJson("pause"))
+        }
+    }
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                // A phone call (or another app) took focus. Pause now and ask
+                // Rust to rebuild the output stream when focus returns: the OS
+                // commonly disconnects/suspends AAudio during a call even
+                // though the connected-device list never changes.
+                if (lastPlaying) {
+                    resumeAfterFocusGain = true
+                    MediaControlBridge.control(actionJson("pause"))
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (resumeAfterFocusGain) {
+                    resumeAfterFocusGain = false
+                    MediaControlBridge.control(actionJson("resume"))
+                }
+                focusHeld = true
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                resumeAfterFocusGain = false
+                focusHeld = false
+                if (lastPlaying) MediaControlBridge.control(actionJson("pause"))
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -58,13 +117,18 @@ class MediaPlaybackService : Service() {
             })
             isActive = true
         }
+        requestAudioFocus()
+        registerNoisyReceiver()
         try {
             startForegroundCompat(buildNotification("Welkin", "", false, null))
         } catch (error: Throwable) {
             // e.g. ForegroundServiceStartNotAllowedException / SecurityException.
-            // Never let this crash the process. Abandon the service instead.
+            // Never let this crash the process - that would also take the lyric
+            // overlay down. Abandon the service instead.
             session?.release()
             session = null
+            unregisterNoisyReceiver()
+            abandonAudioFocus()
             MediaControlBridge.detach()
             stopSelf()
             return
@@ -88,6 +152,8 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterNoisyReceiver()
+        abandonAudioFocus()
         session?.isActive = false
         session?.release()
         session = null
@@ -149,6 +215,12 @@ class MediaPlaybackService : Service() {
         val position = payload.optDouble("positionMs", 0.0).toLong()
         val duration = payload.optDouble("durationMs", 0.0).toLong()
         val art = decodeCover(payload.optString("coverBase64", null))
+        val wasPlaying = lastPlaying
+        lastPlaying = playing
+        // A foreground service started while another app held focus may have
+        // been denied; retry on an actual pause -> play transition only, so a
+        // permanent focus loss does not turn into a focus tug-of-war.
+        if (playing && !wasPlaying && !focusHeld) requestAudioFocus()
 
         val metadata = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, title)
@@ -168,6 +240,69 @@ class MediaPlaybackService : Service() {
             getSystemService(NotificationManager::class.java)?.notify(NOTIFICATION_ID, notification)
             stopForeground(false)
         }
+    }
+
+    /**
+     * Listen for the system hint that audio is about to be rerouted to the
+     * built-in speaker. Registered for the service lifetime (not just while
+     * playing) so a disconnect arriving between two snapshots is still caught;
+     * the handler itself only pauses when the last snapshot said "playing".
+     */
+    private fun registerNoisyReceiver() {
+        if (noisyReceiverRegistered) return
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                noisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            noisyReceiverRegistered = true
+        } catch (error: Throwable) {
+            // Registration must never take the service down.
+            noisyReceiverRegistered = false
+        }
+    }
+
+    private fun unregisterNoisyReceiver() {
+        if (!noisyReceiverRegistered) return
+        noisyReceiverRegistered = false
+        try {
+            unregisterReceiver(noisyReceiver)
+        } catch (error: Throwable) {
+            // Already unregistered (e.g. service teardown race).
+        }
+    }
+
+    /**
+     * Request media focus so a phone call or another app can tell us to pause
+     * and resume. Without this the OS may silently suspend the AAudio stream
+     * while leaving our transport marked "playing".
+     */
+    private fun requestAudioFocus() {
+        val manager = getSystemService(AudioManager::class.java) ?: return
+        audioManager = manager
+        val attributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attributes)
+            .setAcceptsDelayedFocusGain(false)
+            .setOnAudioFocusChangeListener(focusListener)
+            .build()
+        focusRequest = request
+        focusHeld = manager.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+    }
+
+    private fun abandonAudioFocus() {
+        focusRequest?.let { request ->
+            audioManager?.abandonAudioFocusRequest(request)
+        }
+        focusRequest = null
+        audioManager = null
+        focusHeld = false
+        resumeAfterFocusGain = false
     }
 
     private fun decodeCover(encoded: String?): Bitmap? {

@@ -21,7 +21,7 @@ use tauri::AppHandle;
 
 use crate::commands::webdav::{enforce_url_policy, source_password};
 use crate::core::error::AppError;
-use crate::data::dav::{is_audio_file, Depth, RemoteEntry, WebDavClient};
+use crate::data::dav::{hash_revision, is_audio_file, AudioListing, RemoteEntry, WebDavClient};
 use crate::data::sources::{find_source, SourceConfig, LOCAL_KIND, WEBDAV_KIND};
 
 /// A resolved source transport.
@@ -55,6 +55,19 @@ impl Backend {
         }
     }
 
+    /// Read a whole text resource together with an opaque revision token.
+    pub async fn read_text_with_revision(&self, path: &str) -> Result<(String, String), AppError> {
+        match self {
+            Backend::Webdav(client) => client.get_text_with_revision(path).await,
+            Backend::Local { root } => {
+                let file = safe_join(root, path)?;
+                let text = std::fs::read_to_string(&file).map_err(map_local_read_error)?;
+                let revision = hash_revision(text.as_bytes());
+                Ok((text, revision))
+            }
+        }
+    }
+
     /// Read at most `max_bytes` from the start of a resource.
     pub async fn read_range(&self, path: &str, max_bytes: u64) -> Result<Vec<u8>, AppError> {
         match self {
@@ -80,6 +93,35 @@ impl Backend {
                 }
                 std::fs::write(file, body)?;
                 Ok(())
+            }
+        }
+    }
+
+    /// Write bytes only when the resource still matches `expected_revision`.
+    ///
+    /// Returns `(false, None)` on a stale revision. A local directory has no
+    /// concurrent writers besides this app, so it always succeeds.
+    pub async fn put_if_match(
+        &self,
+        path: &str,
+        content_type: &str,
+        body: Vec<u8>,
+        expected_revision: Option<&str>,
+    ) -> Result<(bool, Option<String>), AppError> {
+        match self {
+            Backend::Webdav(client) => {
+                client
+                    .put_if_match(path, content_type, body, expected_revision)
+                    .await
+            }
+            Backend::Local { root } => {
+                let file = safe_join(root, path)?;
+                if let Some(parent) = file.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let revision = hash_revision(&body);
+                std::fs::write(file, body)?;
+                Ok((true, Some(revision)))
             }
         }
     }
@@ -118,10 +160,13 @@ impl Backend {
     }
 
     /// Recursively list audio files under the source root.
-    pub async fn list_audio(&self) -> Result<Vec<RemoteEntry>, AppError> {
+    pub async fn list_audio(&self) -> Result<AudioListing, AppError> {
         match self {
             Backend::Webdav(client) => client.list_audio_files("").await,
-            Backend::Local { root } => list_local_audio(root),
+            Backend::Local { root } => Ok(AudioListing {
+                entries: list_local_audio(root)?,
+                failed_paths: Vec::new(),
+            }),
         }
     }
 
@@ -133,8 +178,12 @@ impl Backend {
     pub async fn list_directory(&self, path: &str) -> Result<Vec<RemoteEntry>, AppError> {
         match self {
             Backend::Webdav(client) => {
-                let xml = client.propfind(path, Depth::One).await?;
-                let mut entries = client.parse_multistatus(&xml)?;
+                let mut entries = client.list_local_directory(path).await?;
+                // A server may report the same child twice (e.g. with and without
+                // a trailing slash). Keep one row for the same decoded path; real
+                // files that merely share a name are left untouched.
+                let mut seen = std::collections::HashSet::new();
+                entries.retain(|entry| seen.insert(entry.local_path.trim_matches('/').to_string()));
                 // PROPFIND Depth=1 includes the directory itself; drop it so the
                 // UI only shows its children.
                 let base = path.trim_matches('/').to_string();
@@ -158,10 +207,13 @@ impl Backend {
     ///
     /// Used when the user plays a folder from the file-manager browser: the queue
     /// is built from all audio under the chosen directory, not just the one row.
-    pub async fn list_audio_under(&self, path: &str) -> Result<Vec<RemoteEntry>, AppError> {
+    pub async fn list_audio_under(&self, path: &str) -> Result<AudioListing, AppError> {
         match self {
             Backend::Webdav(client) => client.list_audio_files(path).await,
-            Backend::Local { root } => list_local_audio_under(root, path),
+            Backend::Local { root } => Ok(AudioListing {
+                entries: list_local_audio_under(root, path)?,
+                failed_paths: Vec::new(),
+            }),
         }
     }
 }
@@ -315,7 +367,9 @@ fn list_local_audio(root: &Path) -> Result<Vec<RemoteEntry>, AppError> {
                 is_dir: false,
                 size,
                 modified,
+                created: None,
                 content_type: content_type_for(&name),
+                type_unknown: false,
             });
         }
     }
@@ -363,7 +417,9 @@ fn list_local_directory(root: &Path, path: &str) -> Result<Vec<RemoteEntry>, App
                 is_dir: true,
                 size: None,
                 modified: None,
+                created: None,
                 content_type: None,
+                type_unknown: false,
             });
             continue;
         }
@@ -393,7 +449,9 @@ fn list_local_directory(root: &Path, path: &str) -> Result<Vec<RemoteEntry>, App
             is_dir: false,
             size,
             modified,
+            created: None,
             content_type: content_type_for(&name),
+            type_unknown: false,
         });
     }
 
@@ -462,7 +520,9 @@ fn list_local_audio_under(root: &Path, path: &str) -> Result<Vec<RemoteEntry>, A
                 is_dir: false,
                 size,
                 modified,
+                created: None,
                 content_type: content_type_for(&name),
+                type_unknown: false,
             });
         }
     }

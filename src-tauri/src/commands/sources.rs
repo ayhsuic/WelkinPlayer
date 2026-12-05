@@ -9,6 +9,8 @@
 //! write probes and per-source library listing.
 
 use tauri::AppHandle;
+#[cfg(desktop)]
+use tauri_plugin_dialog::DialogExt;
 
 use crate::core::error::AppError;
 use crate::data::backend::{backend_for, build_backend};
@@ -20,8 +22,29 @@ const WRITE_TEST_PATH: &str = "welkin-write-test.tmp";
 /// Show the native folder picker and return the chosen directory.
 #[tauri::command]
 pub async fn pick_local_folder(app: AppHandle) -> Result<Option<String>, AppError> {
-    let _ = app;
-    pick_local_folder_android().await
+    #[cfg(desktop)]
+    {
+        let folder = app.dialog().file().blocking_pick_folder();
+        match folder {
+            Some(path) => {
+                let path = path
+                    .into_path()
+                    .map_err(|error| AppError::Other(format!("无法读取所选目录：{error}")))?;
+                Ok(Some(path.to_string_lossy().to_string()))
+            }
+            None => Ok(None),
+        }
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        return pick_local_folder_android().await;
+    }
+    #[cfg(not(any(desktop, target_os = "android")))]
+    {
+        let _ = app;
+        Ok(None)
+    }
 }
 
 /// Drive the Android Storage Access Framework picker and wait for its result.
@@ -29,6 +52,7 @@ pub async fn pick_local_folder(app: AppHandle) -> Result<Option<String>, AppErro
 /// The picker is asynchronous (it hands control to a system Activity), so the
 /// result parked in `FolderPickerBridge` is polled from a blocking worker while
 /// the command awaits it.
+#[cfg(target_os = "android")]
 async fn pick_local_folder_android() -> Result<Option<String>, AppError> {
     let result = tauri::async_runtime::spawn_blocking(|| -> Result<Option<String>, AppError> {
         match crate::platform::android::pick_folder().map_err(AppError::other)? {
@@ -62,20 +86,30 @@ async fn pick_local_folder_android() -> Result<Option<String>, AppError> {
     }
 }
 
-/// Whether local music folders can be read right now.
+/// Whether local music folders can be read on this platform right now.
 ///
-/// Android 11+ needs the "all files access" permission (scoped storage
-/// otherwise hides directory contents from `std::fs`).
+/// Desktop always can; Android 11+ needs the "all files access" permission
+/// (scoped storage otherwise hides directory contents from `std::fs`).
 #[tauri::command]
 pub fn local_file_access_granted() -> bool {
-    crate::platform::android::folder_access_granted()
+    #[cfg(target_os = "android")]
+    {
+        crate::platform::android::folder_access_granted()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        true
+    }
 }
 
 /// Open the system screen where local file access is granted.
 #[tauri::command]
 pub fn request_local_file_access() {
-    if let Err(error) = crate::platform::android::request_folder_access() {
-        log::warn!("failed to open file-access settings: {error}");
+    #[cfg(target_os = "android")]
+    {
+        if let Err(error) = crate::platform::android::request_folder_access() {
+            log::warn!("failed to open file-access settings: {error}");
+        }
     }
 }
 
@@ -86,9 +120,18 @@ pub async fn list_source_audio(
     source_id: String,
 ) -> Result<Vec<RemoteEntry>, AppError> {
     let backend = backend_for(&app, &source_id)?;
-    let files = backend.list_audio().await?;
-    log::info!("listed {} audio files from source {source_id}", files.len());
-    Ok(files)
+    let listing = backend.list_audio().await?;
+    if !listing.is_complete() {
+        log::warn!(
+            "source {source_id}: {} directories could not be listed",
+            listing.failed_paths.len()
+        );
+    }
+    log::info!(
+        "listed {} audio files from source {source_id}",
+        listing.entries.len()
+    );
+    Ok(listing.entries)
 }
 
 /// List the immediate children of one directory inside a source.
@@ -122,12 +165,18 @@ pub async fn list_source_audio_under(
     path: String,
 ) -> Result<Vec<RemoteEntry>, AppError> {
     let backend = backend_for(&app, &source_id)?;
-    let files = backend.list_audio_under(&path).await?;
+    let listing = backend.list_audio_under(&path).await?;
+    if !listing.is_complete() {
+        log::warn!(
+            "source {source_id}: {} directories under '{path}' could not be listed",
+            listing.failed_paths.len()
+        );
+    }
     log::info!(
         "listed {} audio files under '{path}' in source {source_id}",
-        files.len()
+        listing.entries.len()
     );
-    Ok(files)
+    Ok(listing.entries)
 }
 
 /// Verify a source is reachable and readable. Returns a display string.
@@ -137,8 +186,11 @@ pub async fn test_source_connection(app: AppHandle, source_id: String) -> Result
     if source.is_local() {
         // `build_backend` already validates the directory exists.
         let backend = build_backend(&app, &source)?;
-        let files = backend.list_audio().await?;
-        return Ok(format!("本地来源可用（{} 个音频文件）", files.len()));
+        let listing = backend.list_audio().await?;
+        return Ok(format!(
+            "本地来源可用（{} 个音频文件）",
+            listing.entries.len()
+        ));
     }
 
     let backend = build_backend(&app, &source)?;
