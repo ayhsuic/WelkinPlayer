@@ -171,20 +171,6 @@ class MediaPlaybackService : Service() {
         }
     }
 
-    /**
-     * Correct only the playhead of the running session, without touching the
-     * metadata or the notification. The platform extrapolates position from the
-     * last `setPlaybackState`, so this is how a loop/seek (or the periodic
-     * position tick) resets the reported time.
-     */
-    fun updatePosition(positionMs: Long, playing: Boolean) {
-        try {
-            session?.setPlaybackState(buildPlaybackState(playing, positionMs))
-        } catch (error: Throwable) {
-            // Never let a Java exception cross the JNI boundary.
-        }
-    }
-
     private fun buildPlaybackState(playing: Boolean, position: Long): PlaybackState {
         val state = if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
         val actions = (

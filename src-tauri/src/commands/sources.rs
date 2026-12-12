@@ -113,27 +113,6 @@ pub fn request_local_file_access() {
     }
 }
 
-/// List the audio files under a source.
-#[tauri::command]
-pub async fn list_source_audio(
-    app: AppHandle,
-    source_id: String,
-) -> Result<Vec<RemoteEntry>, AppError> {
-    let backend = backend_for(&app, &source_id)?;
-    let listing = backend.list_audio().await?;
-    if !listing.is_complete() {
-        log::warn!(
-            "source {source_id}: {} directories could not be listed",
-            listing.failed_paths.len()
-        );
-    }
-    log::info!(
-        "listed {} audio files from source {source_id}",
-        listing.entries.len()
-    );
-    Ok(listing.entries)
-}
-
 /// List the immediate children of one directory inside a source.
 ///
 /// Powers the file-manager browser: returns the folders and audio files directly

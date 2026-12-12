@@ -601,41 +601,6 @@ async fn fetch_metadata(backend: &Backend, path: &str) -> Result<Option<ParsedMe
     }
 }
 
-/// Read a track's metadata, serving it from the on-disk cache when available.
-#[tauri::command]
-pub async fn read_track_metadata(
-    app: AppHandle,
-    source_id: String,
-    path: String,
-) -> Result<TrackMetadata, AppError> {
-    let dir = resolve_cache_dir(&app);
-    let hash = asset_hash(&source_id, &path);
-
-    if let Some(cached) = read_meta(&dir, &hash) {
-        return Ok(cached);
-    }
-
-    let backend = backend_for(&app, &source_id)?;
-    let parsed = match fetch_metadata(&backend, &path).await? {
-        Some(parsed) => parsed,
-        None => return Ok(TrackMetadata::default()),
-    };
-    let mut result = parsed.metadata;
-
-    if let Some(cover) = parsed.cover {
-        match metadata::encode_thumbnail(&cover) {
-            Ok(thumbnail) => match write_cover(&dir, &hash, &thumbnail) {
-                Ok(()) => result.cover_hash = Some(hash.clone()),
-                Err(error) => log::warn!("failed to cache cover for {path}: {error}"),
-            },
-            Err(error) => log::warn!("failed to encode cover for {path}: {error}"),
-        }
-    }
-
-    write_meta(&dir, &hash, &result)?;
-    Ok(result)
-}
-
 /// How many metadata reads may be in flight for one batch call.
 const METADATA_CONCURRENCY: usize = 4;
 
@@ -794,29 +759,6 @@ pub fn get_cached_lyrics(
 ) -> Result<Option<String>, AppError> {
     let dir = resolve_cache_dir(&app);
     Ok(read_lyric(&dir, &asset_hash(&source_id, &path)))
-}
-
-/// Cache-only metadata lookup keyed by `(source, path)`.
-#[tauri::command]
-pub fn get_cached_metadata(
-    app: AppHandle,
-    source_id: String,
-    path: String,
-) -> Result<Option<TrackMetadata>, AppError> {
-    let dir = resolve_cache_dir(&app);
-    Ok(read_meta(&dir, &asset_hash(&source_id, &path)))
-}
-
-/// Return a cached cover as a data URL, or `None` when it is not cached.
-#[tauri::command]
-pub fn get_cover(app: AppHandle, hash: String) -> Result<Option<String>, AppError> {
-    if hash.is_empty() || !hash.chars().all(|character| character.is_ascii_hexdigit()) {
-        return Err(AppError::invalid_argument(
-            "hash",
-            "must be a hexadecimal cache id",
-        ));
-    }
-    read_cover_file(&cover_file(&resolve_cache_dir(&app), &hash))
 }
 
 /// Cache-first cover lookup keyed by `(source, path)`, with no source access.

@@ -103,7 +103,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::ping,
-            commands::echo,
             commands::log_message,
             platform::fonts::list_system_fonts,
             commands::webdav::load_source_password,
@@ -113,13 +112,10 @@ pub fn run() {
             commands::sources::pick_local_folder,
             commands::sources::local_file_access_granted,
             commands::sources::request_local_file_access,
-            commands::sources::list_source_audio,
             commands::sources::list_source_directory,
             commands::sources::list_source_audio_under,
             commands::sources::test_source_connection,
             commands::sources::test_source_write,
-            commands::sponsor::get_install_id,
-            commands::sponsor::build_sponsor_claim,
             commands::profile::load_local_profile,
             commands::profile::load_remote_profile,
             commands::profile::save_profile,
@@ -135,17 +131,13 @@ pub fn run() {
             data::resume::load_local_playback,
             data::resume::load_remote_playback,
             data::resume::save_playback,
-            commands::media::read_track_metadata,
             commands::media::read_track_metadata_batch,
             commands::media::download_track_metadata,
             commands::media::probe_track,
             commands::media::read_track_lyrics,
             commands::media::get_cached_lyrics,
             core::compat::lyric_http_get,
-            commands::lyrics::lyric_sidecar_path,
             commands::lyrics::save_track_lyrics,
-            commands::media::get_cached_metadata,
-            commands::media::get_cover,
             commands::media::get_cached_cover,
             commands::media::load_cached_tracks,
             commands::media::cover_path,
@@ -233,13 +225,11 @@ pub fn run() {
             #[cfg(any(desktop, target_os = "android"))]
             playback::commands_context::playback_restore,
             #[cfg(any(desktop, target_os = "android"))]
-            playback::commands_context::playback_state,
             #[cfg(any(desktop, target_os = "android"))]
             playback::commands_context::playback_set_transition_plans,
             #[cfg(any(desktop, target_os = "android"))]
             playback::commands_context::playback_clear_transition_plans,
             platform::media_control::media_control_update,
-            platform::media_control::media_control_position,
             platform::media_control::media_control_clear,
             platform::media_control::media_control_take_control,
             #[cfg(any(desktop, target_os = "android"))]

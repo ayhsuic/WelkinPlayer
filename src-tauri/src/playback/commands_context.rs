@@ -132,14 +132,6 @@ pub fn playback_restore(
     Ok(context.restore(&keys, index, current_key.as_deref()))
 }
 
-/// Current context snapshot for the UI's initial sync.
-#[tauri::command]
-pub fn playback_state(
-    context: State<PlaybackContext>,
-) -> Result<crate::playback::context::ContextSnapshot, AppError> {
-    Ok(context.snapshot())
-}
-
 /// Install the smart-transition plans for the current queue.
 #[tauri::command]
 pub fn playback_set_transition_plans(

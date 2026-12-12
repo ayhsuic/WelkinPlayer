@@ -56,16 +56,6 @@ pub fn media_control_update(
     apply_payload(&app, payload)
 }
 
-/// Update only the playhead, leaving the metadata untouched.
-#[tauri::command]
-pub fn media_control_position(
-    _state: tauri::State<MediaControlState>,
-    position_ms: f64,
-    playing: bool,
-) -> Result<(), AppError> {
-    crate::platform::android::media_control_position(position_ms, playing).map_err(AppError::other)
-}
-
 /// Clear the transport UI when playback stops entirely.
 #[tauri::command]
 pub fn media_control_clear(

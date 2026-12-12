@@ -14,9 +14,7 @@
 //! The value is never written to the log.
 
 use serde::Serialize;
-use tauri::AppHandle;
 
-use crate::commands::profile::local_nickname;
 use crate::commands::webdav::keychain_init_error;
 use crate::core::error::AppError;
 
@@ -117,47 +115,6 @@ pub fn get_install_id() -> Result<InstallId, AppError> {
     }
 }
 
-/// The single-line JSON claim the user sends with their donation.
-///
-/// Field order matches the construction order for a stable, readable payload.
-#[derive(Debug, Serialize)]
-struct SponsorClaim {
-    install_id: String,
-    platform: String,
-    username: String,
-}
-
-/// Build the single-line JSON claim the user copies and attaches to their
-/// donation message, so the Pro activation code can be bound to this install.
-///
-/// Everything is assembled here in Rust — the frontend only displays the
-/// returned string — and it is serialized with `serde_json` rather than
-/// concatenated by hand. The nickname comes from the local profile cache and
-/// the platform from the compile-time target OS.
-#[tauri::command]
-pub fn build_sponsor_claim(app: AppHandle) -> Result<String, AppError> {
-    let status = get_install_id()?;
-    let install_id = match status {
-        InstallId {
-            available: true,
-            install_id: Some(install_id),
-            ..
-        } => install_id,
-        status => {
-            let reason = status.warning.unwrap_or_else(|| "未知错误".to_string());
-            return Err(AppError::Store(format!("系统钥匙串不可用：{reason}")));
-        }
-    };
-
-    let claim = SponsorClaim {
-        install_id,
-        platform: std::env::consts::OS.to_string(),
-        username: local_nickname(&app).unwrap_or_default(),
-    };
-
-    Ok(serde_json::to_string(&claim)?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,18 +141,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn sponsor_claim_serializes_as_single_line_json() {
-        let claim = SponsorClaim {
-            install_id: "550e8400-e29b-41d4-a716-446655440000".to_string(),
-            platform: "windows".to_string(),
-            username: "alice bob".to_string(),
-        };
-        let json = serde_json::to_string(&claim).unwrap();
-        assert_eq!(
-            json,
-            r#"{"install_id":"550e8400-e29b-41d4-a716-446655440000","platform":"windows","username":"alice bob"}"#
-        );
-        assert!(!json.contains('\n'));
-    }
 }

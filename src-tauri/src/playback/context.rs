@@ -1765,12 +1765,6 @@ impl PlaybackContext {
         }
     }
 
-    /// Build a snapshot without holding the lock (used by the command layer).
-    pub fn snapshot(&self) -> ContextSnapshot {
-        let inner = self.inner.lock().unwrap();
-        self.snapshot_locked(&inner)
-    }
-
     fn shuffled<T: Clone>(mut items: Vec<T>) -> Vec<T> {
         use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};

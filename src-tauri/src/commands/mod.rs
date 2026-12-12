@@ -33,30 +33,6 @@ pub fn ping() -> Result<String, AppError> {
     Ok("pong".to_string())
 }
 
-/// Echoes `message` back after validating it.
-///
-/// Exists to exercise the structured error path: an empty or overly long
-/// message produces an [`AppError::InvalidArgument`] with a clear reason.
-#[tauri::command]
-pub fn echo(message: String) -> Result<String, AppError> {
-    let message = message.trim();
-
-    if message.is_empty() {
-        let error = AppError::invalid_argument("message", "must not be empty");
-        error.log();
-        return Err(error);
-    }
-
-    if message.chars().count() > 64 {
-        let error = AppError::invalid_argument("message", "must be 64 characters or fewer");
-        error.log();
-        return Err(error);
-    }
-
-    log::debug!("echo: {message}");
-    Ok(message.to_string())
-}
-
 /// Bridges frontend diagnostics into the Rust log.
 ///
 /// The webview console is easy to miss when the app runs in a window, so the
@@ -88,25 +64,7 @@ mod tests {
         assert_eq!(ping().unwrap(), "pong");
     }
 
-    #[test]
-    fn echo_rejects_empty_message() {
-        let error = echo("   ".to_string()).unwrap_err();
-        assert_eq!(error.code(), "INVALID_ARGUMENT");
-        assert_eq!(
-            error.to_string(),
-            "invalid argument `message`: must not be empty"
-        );
-    }
 
-    #[test]
-    fn echo_rejects_overlong_message() {
-        let error = echo("a".repeat(65)).unwrap_err();
-        assert_eq!(error.code(), "INVALID_ARGUMENT");
-        assert_eq!(
-            error.to_string(),
-            "invalid argument `message`: must be 64 characters or fewer"
-        );
-    }
 
     #[test]
     fn error_serializes_to_structured_payload() {

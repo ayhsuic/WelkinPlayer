@@ -15,13 +15,6 @@ use super::media::{asset_hash, lyric_path, resolve_cache_dir, write_lyric};
 use crate::core::error::AppError;
 use crate::data::backend::backend_for;
 
-/// The same-named `.lrc` sidecar path for an audio path, mirroring the Rust
-/// reader/writer so the editor never re-derives the rule itself.
-#[tauri::command]
-pub fn lyric_sidecar_path(path: String) -> Option<String> {
-    lyric_path(&path).ok()
-}
-
 /// Outcome of [`save_track_lyrics`]: the local cache always succeeds, while the
 /// WebDAV sidecar upload is best-effort and reported so the UI can warn.
 #[derive(Debug, serde::Serialize)]
