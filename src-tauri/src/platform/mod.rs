@@ -8,5 +8,6 @@
 pub mod android;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod fonts;
 pub mod media_control;
 pub mod tray;

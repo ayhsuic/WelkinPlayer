@@ -12,7 +12,7 @@
 //!   `android.rs` / `MediaControlBridge`) renders the notification and lock
 //!   screen controls.
 //!
-//! Commands arrive from `src/lib/mediaControl.ts`; desktop transport events are
+//! Commands arrive from `src/playback/mediaControl.ts`; desktop transport events are
 //! applied straight to `PlaybackContext` (no webview round-trip) so playback
 //! controls keep working when the webview is backgrounded or dead.
 

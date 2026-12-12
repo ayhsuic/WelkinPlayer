@@ -4,7 +4,7 @@
 //! Persisted romanized sort keys for track titles.
 //!
 //! Reading a title (pinyin for hanzi, romaji for kana, see the frontend's
-//! `lib/reading.ts`) is deterministic but not free, and a library can hold
+//! `lyrics/reading.ts`) is deterministic but not free, and a library can hold
 //! thousands of titles that would be re-read on every sort. The frontend
 //! therefore computes each title's key once and hands it here to persist under
 //! the configured cache directory; later launches load the map back and never

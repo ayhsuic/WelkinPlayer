@@ -48,13 +48,13 @@ pub(crate) const WINDOW_LABEL: &str = "desktop-lyrics";
 /// Bundled so Android needs no asset-server plumbing. (The desktop window loads
 /// the file straight from the asset server, so this is Android-only.)
 #[cfg(target_os = "android")]
-const OVERLAY_HTML: &str = include_str!("../../../public/desktop-lyric-overlay.html");
+const OVERLAY_HTML: &str = include_str!("../../assets/desktop-lyric-overlay.html");
 
 /// Overlay renderer script. The desktop window loads it via the `<script src>`
 /// tag (CSP forbids inline scripts); Android injects it directly because its
 /// bare WebView cannot resolve the app asset path.
 #[cfg(target_os = "android")]
-const OVERLAY_JS: &str = include_str!("../../../public/desktop-lyric-overlay.js");
+const OVERLAY_JS: &str = include_str!("../../assets/desktop-lyric-overlay.js");
 
 /// Marker removed before handing the markup to the Android WebView.
 #[cfg(target_os = "android")]

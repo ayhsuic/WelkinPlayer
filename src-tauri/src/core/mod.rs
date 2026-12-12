@@ -4,6 +4,7 @@
 //! Cross-cutting primitives shared by every layer: error types, logging and
 //! connectivity status.
 
+pub mod compat;
 pub mod error;
 pub mod logging;
 pub mod network;
