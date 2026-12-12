@@ -622,7 +622,12 @@ onBeforeUnmount(() => {
 
     <!-- Search results: every matching setting row, with where it lives underneath. -->
     <section v-if="searching" class="home-mt-section">
-      <p v-if="!hits.length" class="settings-note">{{ t("settings.search.empty") }}</p>
+      <!-- No hit: keep the same kaomoji block as the other empty bands. -->
+      <div v-if="!hits.length" class="settings-list">
+        <div class="settings-row flex items-center">
+          <p class="home-card-title truncate font-medium text-muted">{{ EMPTY_FACE }}</p>
+        </div>
+      </div>
       <div v-else class="ak-clip-tr border border-line bg-surface settings-card">
         <SettingsRow
           v-for="hit in hits"
