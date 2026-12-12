@@ -132,7 +132,7 @@ const mode = computed<"overview" | "index">(() =>
 type SegA = "playlists" | "albums";
 type SegB = "artists" | "years";
 type SegC = "genres" | "tracks";
-const segA = ref<SegA>("playlists");
+const segA = ref<SegA>("albums");
 const segB = ref<SegB>("artists");
 const segC = ref<SegC>("tracks");
 
