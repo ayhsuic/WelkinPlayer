@@ -45,20 +45,6 @@ pub fn run() {
             {
                 app.manage(commands::smart_transition::TransitionJobs::default());
             }
-            // Apply signed updates from GitHub Releases. macOS/Windows use the
-            // Tauri updater plugin (in-app auto-install); Android and Linux query
-            // GitHub directly and open the release page, so they need neither the
-            // plugin nor the pending-update state.
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            {
-                if let Err(error) = app
-                    .handle()
-                    .plugin(tauri_plugin_updater::Builder::new().build())
-                {
-                    log::error!("failed to initialize updater plugin: {error}");
-                }
-                app.manage(commands::update::desktop::PendingUpdate::default());
-            }
 
             // Mint the per-install identifier on first launch so it is stable
             // from the very first run; later launches just read it back.
@@ -134,15 +120,6 @@ pub fn run() {
             commands::sources::test_source_write,
             commands::sponsor::get_install_id,
             commands::sponsor::build_sponsor_claim,
-            // macOS/Windows install updates in-app through the Tauri updater.
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            commands::update::check_update,
-            #[cfg(any(target_os = "macos", target_os = "windows"))]
-            commands::update::install_update,
-            #[cfg(target_os = "android")]
-            commands::update::check_update,
-            commands::license::activate_pro,
-            commands::license::get_pro_status,
             commands::profile::load_local_profile,
             commands::profile::load_remote_profile,
             commands::profile::save_profile,

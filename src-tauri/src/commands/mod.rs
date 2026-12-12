@@ -12,7 +12,6 @@ pub mod covers;
 pub mod neteasecover;
 pub mod qqcover;
 pub mod editor;
-pub mod license;
 pub mod lyrics;
 pub mod media;
 pub mod profile;
@@ -20,7 +19,6 @@ pub mod sources;
 pub mod sponsor;
 #[cfg(any(desktop, target_os = "android"))]
 pub mod smart_transition;
-pub mod update;
 pub mod webdav;
 
 use crate::core::error::AppError;
