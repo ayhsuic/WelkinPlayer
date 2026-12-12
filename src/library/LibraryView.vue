@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Virtualizer } from "virtua/vue";
-import { ChevronLeft, LoaderCircle, Search, User } from "@lucide/vue";
+import { ChevronLeft, Home, Library, LoaderCircle, Search, User } from "@lucide/vue";
+import { registerBackHandler } from "../core/backStack";
 import { useI18n } from "vue-i18n";
 import { usePlayerStore } from "../playback/playerStore";
 import type { Track } from "../playback/playerStore";
@@ -62,14 +63,15 @@ const queueRailIndexes = computed(() => homeQueue.value.map((_, i) => i));
 
 /** Empty-state names: a section that stays on screen with nothing to list shows
  *  one placeholder card whose name is a kaomoji, not a sentence. */
-const EMPTY_REC_NAME = "(´･ω･`)";
-const EMPTY_QUEUE_NAME = "(´-ω-`)";
+const EMPTY_REC_NAME = "( ˘ω˘ )";
+const EMPTY_QUEUE_NAME = "( ´ω` )";
+/** Empty index slot: the band stays on screen with one kaomoji placeholder. */
+const EMPTY_SLOT_NAME = "(・ω・)";
 
 /** Home section toggles: the daily recommendation keeps its bleed/inset choice;
  *  the playlist and queue sections switch between rail and folded list from
  *  their titles, exactly like the two home sections did before. */
 const REC_BLEED_KEY = "welkin.home.recBleedMode";
-const PLAYLIST_LIST_KEY = "welkin.home.playlistListMode";
 const QUEUE_LIST_KEY = "welkin.home.queueListMode";
 function readStoredFlag(key: string, fallback: boolean): boolean {
   const raw = localStorage.getItem(key);
@@ -81,11 +83,10 @@ function readStoredFlag(key: string, fallback: boolean): boolean {
 // last card aligns to the content right edge. Toggled from the section title.
 const recBleedMode = ref(readStoredFlag(REC_BLEED_KEY, true));
 watch(recBleedMode, (value) => localStorage.setItem(REC_BLEED_KEY, value ? "1" : "0"));
-// Folded-list alternatives for the playlist and queue rails; tapping the section
-// title flips the layout and the choice survives a restart.
-const playlistListMode = ref(readStoredFlag(PLAYLIST_LIST_KEY, false));
+// Folded-list alternative for the queue; tapping the section title flips the
+// layout and the choice survives a restart. Home playlists have no rail any
+// more: they always read as a three-column grid.
 const queueListMode = ref(readStoredFlag(QUEUE_LIST_KEY, false));
-watch(playlistListMode, (value) => localStorage.setItem(PLAYLIST_LIST_KEY, value ? "1" : "0"));
 watch(queueListMode, (value) => localStorage.setItem(QUEUE_LIST_KEY, value ? "1" : "0"));
 
 /** First nickname glyph for the home avatar; falls back to the person icon when unnamed. */
@@ -197,9 +198,13 @@ function openSearch() { searchOpen.value = true; }
 /** Fold the search box back to the square icon and return to the overview. */
 function closeSearch() { searchOpen.value = false; frames.value = []; draft.value = ""; }
 
-/** Tap a matched card: commit the active keyword as a text layer, then push the entity. */
+/** Tap a matched card: commit the active keyword as a text layer, then push the entity.
+ *  One entity per kind: tapping a second playlist replaces the first instead of
+ *  stacking 资源库 > 歌单1 > 歌单2. Different kinds (artist > album) still nest. */
 function openDetail(entityKind: EntityKind, key: string) {
-  const next: Frame[] = [...frames.value];
+  const next: Frame[] = frames.value.filter(
+    (frame) => frame.kind === "text" || frame.entityKind !== entityKind,
+  );
   const pending = draft.value.trim();
   if (pending) next.push({ kind: "text", text: pending });
   const top = next[next.length - 1];
@@ -211,6 +216,20 @@ function openDetail(entityKind: EntityKind, key: string) {
   next.push({ kind: "entity", entityKind, key });
   frames.value = next;
   draft.value = "";
+  // The tapped card becomes the first entry of slot A instead of leaving the
+  // rail at its old offset (the page counter used to fight that positioning).
+  if (entityKind === "playlist" || entityKind === "album") revealSlotA(entityKind, key);
+}
+
+/** Put the tapped playlist/album card at the head of slot A. */
+function revealSlotA(entityKind: "playlist" | "album", key: string) {
+  segA.value = entityKind === "album" ? "albums" : "playlists";
+  void nextTick(() => {
+    const host = slotAHost.value;
+    const index = slotACards.value.findIndex((card) => card.key === key);
+    if (!host || index <= 0) return;
+    host.scrollLeft = index * recSlotW.value;
+  });
 }
 function popFrame() {
   frames.value = frames.value.slice(0, -1);
@@ -230,24 +249,32 @@ const FLING_PX_PER_MS = 0.35;
 let swipeStartX = 0;
 let swipeStartY = 0;
 let swipeAxis: "x" | "y" | null = null;
-let swipeRail = false;
+let swipeRailEl: HTMLElement | null = null;
 let swipeLastX = 0;
 let swipeLastT = 0;
 let swipeVelocity = 0;
 
-function swipeIsRail(target: EventTarget | null): boolean {
+/** Nearest sideways scroller above the touch target, if the gesture started on one. */
+function swipeRailOf(target: EventTarget | null): HTMLElement | null {
   let n = target as HTMLElement | null;
   while (n) {
-    if (n.classList && (n.classList.contains("overflow-x-auto") || n.classList.contains("home-recent-columns"))) return true;
+    if (n.classList && (n.classList.contains("overflow-x-auto") || n.classList.contains("home-recent-columns"))) return n;
     n = n.parentElement;
   }
-  return false;
+  return null;
+}
+
+/** A rail owns the sideways gesture until its own travel runs out, then the page. */
+function railAtEdge(rail: HTMLElement | null, dx: number): boolean {
+  if (!rail) return true;
+  const max = Math.max(0, rail.scrollWidth - rail.clientWidth);
+  return dx < 0 ? rail.scrollLeft >= max - 2 : rail.scrollLeft <= 2;
 }
 
 function onSwipeStart(event: TouchEvent) {
   const touch = event.touches[0];
   if (!touch) return;
-  swipeRail = swipeIsRail(event.target);
+  swipeRailEl = swipeRailOf(event.target);
   swipeAxis = null;
   swipeStartX = touch.clientX;
   swipeStartY = touch.clientY;
@@ -257,7 +284,6 @@ function onSwipeStart(event: TouchEvent) {
 }
 
 function onSwipeMove(event: TouchEvent) {
-  if (swipeRail) return;
   const touch = event.touches[0];
   if (!touch) return;
   if (swipeAxis === null) {
@@ -276,14 +302,18 @@ function onSwipeMove(event: TouchEvent) {
 }
 
 function onSwipeEnd() {
-  swipeRail = false;
-  if (swipeAxis !== "x") { swipeAxis = null; return; }
+  if (swipeAxis !== "x") { swipeAxis = null; swipeRailEl = null; return; }
   const dx = swipeLastX - swipeStartX;
   const swiped = Math.abs(dx) > SWIPE_PX || Math.abs(swipeVelocity) > FLING_PX_PER_MS;
+  const rail = swipeRailEl;
   swipeAxis = null;
+  swipeRailEl = null;
   if (!swiped) return;
+  if (!railAtEdge(rail, dx)) return;
   if (mode.value === "overview" && dx < 0) openSearch();
-  else if (mode.value === "index" && dx > 0) closeSearch();
+  else if (mode.value === "index" && dx > 0) backDetail();
+  // Index root, left swipe: the next page in the strip is settings.
+  else if (mode.value === "index" && dx < 0 && frames.value.length === 0 && !searching.value) emit("settings");
 }
 
 function bindShellGesture() {
@@ -304,8 +334,28 @@ function unbindShellGesture() {
   el.removeEventListener("touchcancel", onSwipeEnd);
 }
 
-onMounted(bindShellGesture);
-onBeforeUnmount(unbindShellGesture);
+/** Android back: close the transient detail, clear the keyword, pop one frame,
+ *  then fold the index back home. `false` lets the shell leave the page. */
+function handleBack(): boolean {
+  // Only the page actually on screen owns the press: the landscape aside and the
+  // portrait drawer both keep a mounted copy, and the hidden one must stay inert.
+  if (!rootEl.value || rootEl.value.offsetParent === null) return false;
+  if (trackDetail.value) { closeTrackDetail(); return true; }
+  if (searching.value) { draft.value = ""; return true; }
+  if (frames.value.length > 0) { popFrame(); return true; }
+  if (searchOpen.value) { closeSearch(); return true; }
+  return false;
+}
+
+let unregisterBack = () => {};
+onMounted(() => {
+  bindShellGesture();
+  unregisterBack = registerBackHandler(handleBack);
+});
+onBeforeUnmount(() => {
+  unbindShellGesture();
+  unregisterBack();
+});
 
 /* ------------------------- grouped / playlist cards ------------------------- */
 
@@ -373,7 +423,6 @@ const homePlaylistCards = computed<ShellCard[]>(() => [
     playlist,
   })),
 ]);
-const homePlaylistIndexes = computed(() => homePlaylistCards.value.map((_, i) => i));
 
 /** Resolve a built-in or user playlist to its tracks. */
 function playlistTracksByKey(key: string): Track[] {
@@ -463,7 +512,6 @@ function measureRecRail(host: HTMLElement | null = recOpenHost.value) {
 }
 
 /* --- Rail small cards (home playlists / play queue): horizontal virtualized. --- */
-const playlistRailHost = ref<HTMLElement | null>(null);
 const queueRailHost = ref<HTMLElement | null>(null);
 const slotBHost = ref<HTMLElement | null>(null);
 const slotCGenreHost = ref<HTMLElement | null>(null);
@@ -560,12 +608,12 @@ watch([recOpenHost, slotAHost], ([h1, h2]) => {
     if (target.parentElement) recResizeObs.observe(target.parentElement);
   }
 }, { immediate: true });
-watch([playlistRailHost, queueRailHost, slotBHost, slotCGenreHost], (hosts) => {
+watch([queueRailHost, slotBHost, slotCGenreHost], (hosts) => {
   const target = hosts.find((h) => h) ?? null;
   measureRailBudget(target);
   if (typeof ResizeObserver === "undefined") return;
   railResizeObs?.disconnect();
-  railResizeObs = new ResizeObserver(() => measureRailBudget(playlistRailHost.value ?? queueRailHost.value ?? slotBHost.value ?? slotCGenreHost.value));
+  railResizeObs = new ResizeObserver(() => measureRailBudget(queueRailHost.value ?? slotBHost.value ?? slotCGenreHost.value));
   if (target) {
     railResizeObs.observe(target);
     if (target.parentElement) railResizeObs.observe(target.parentElement);
@@ -666,23 +714,15 @@ function useRailPages() {
 }
 
 const recRail = useRailPages();
-const { page: recPage, pages: recPageTotal } = recRail;
-const playlistRail = useRailPages();
-const { page: playlistPage, pages: playlistPageTotal } = playlistRail;
 const queueRail = useRailPages();
-const { page: queuePage, pages: queuePageTotal } = queueRail;
 const slotARail = useRailPages();
-const { page: slotAPage, pages: slotAPageTotal } = slotARail;
 const slotBRail = useRailPages();
-const { page: slotBPage, pages: slotBPageTotal } = slotBRail;
 const slotCRail = useRailPages();
-const { page: slotCPage, pages: slotCPageTotal } = slotCRail;
 
 watch(
-  [recOpenHost, playlistRailHost, queueRailHost, slotAHost, slotBHost, slotCGenreHost],
-  ([rec, playlists, queue, slotA, slotB, slotC]) => {
+  [recOpenHost, queueRailHost, slotAHost, slotBHost, slotCGenreHost],
+  ([rec, queue, slotA, slotB, slotC]) => {
     recRail.attach(rec);
-    playlistRail.attach(playlists);
     queueRail.attach(queue);
     slotARail.attach(slotA);
     slotBRail.attach(slotB);
@@ -762,11 +802,12 @@ function onSlotBCard(card: ShellCard) {
 </script>
 
 <template>
-  <div ref="rootEl" class="home-root-pad mx-auto w-full">
+  <div ref="rootEl" class="home-root-pad home-page-min mx-auto w-full">
     <!-- Home content header: avatar/settings entry lives in the content page,
          not the shared top bar. -->
     <div class="home-mt-card flex items-center gap-3">
       <button
+        v-if="mode === 'overview'"
         type="button"
         class="home-header__avatar ak-clip-tr grid shrink-0 place-items-center border border-line bg-surface text-accent transition-[width,height,font-size] duration-200 active:scale-95"
         :aria-label="t('nav.settings')"
@@ -781,16 +822,17 @@ function onSlotBCard(card: ShellCard) {
           {{ greeting }}<span v-if="profile.nickname" class="home-card-artist home-mt-caption"> · {{ profile.nickname }}</span>
         </p>
       </div>
-      <!-- Overview: collapsed square search button, same edge as the avatar. -->
+      <!-- Overview: square that opens the library index (its icon is the library
+           glyph, matching the page it leads to). -->
       <button
         v-if="mode === 'overview'"
         type="button"
         class="home-header__avatar home-search-toggle ak-clip-tr ml-auto grid shrink-0 place-items-center border border-line bg-surface text-accent active:scale-95"
-        :aria-label="t('nav.searchPlaceholder')"
-        :title="t('nav.searchPlaceholder')"
+        :aria-label="t('nav.media')"
+        :title="t('nav.media')"
         @click="openSearch"
       >
-        <Search :size="17" :stroke-width="2" class="text-dim" />
+        <Library :size="17" :stroke-width="2" class="text-dim" />
       </button>
       <!-- Index: expanded search bar carrying the breadcrumb path and back action. -->
       <label v-else class="lib-search flex min-w-0 flex-1 items-center gap-3 border border-line bg-surface px-3 ak-clip-tr">
@@ -814,6 +856,17 @@ function onSlotBCard(card: ShellCard) {
           @input="onSearchInput"
         />
       </label>
+      <!-- Index: square back to the home page, the same edge the home page uses. -->
+      <button
+        v-if="mode === 'index'"
+        type="button"
+        class="home-header__avatar ak-clip-tr ml-auto grid shrink-0 place-items-center border border-line bg-surface active:scale-95"
+        :aria-label="t('nav.home')"
+        :title="t('nav.home')"
+        @click="closeSearch"
+      >
+        <Home :size="17" :stroke-width="2" class="text-dim" />
+      </button>
     </div>
 
       <!-- Standalone track detail (long-press): a secondary page over the shell. -->
@@ -868,7 +921,7 @@ function onSlotBCard(card: ShellCard) {
             :title="recBleedMode ? t('home.recNoBleed') : t('home.recBleed')"
             @click="recBleedMode = !recBleedMode"
           >{{ t("home.dailyRecommend") }}</button>
-          <span v-if="recommended.length" class="home-rail-pages font-medium text-muted">{{ recPage }}/{{ recPageTotal }}</span>
+          <span v-if="recommended.length" class="home-rail-pages font-medium text-muted">{{ recommended.length }}</span>
         </div>
 
         <!-- Open rail: natural horizontal row on a baseline scroll host; virtualized horizontally. -->
@@ -920,61 +973,38 @@ function onSlotBCard(card: ShellCard) {
         </div>
       </section>
 
-      <!-- Home playlists: the three fixed collections always lead the rail, then
-           user playlists; tapping the title flips rail <-> folded list. -->
+      <!-- Home playlists: three columns per row, extra entries wrap to the next
+           row and the rows grow without a cap. Empty always keeps a kaomoji. -->
       <section>
         <div class="home-mb-title home-mt-section flex items-center justify-between">
-          <button
-            type="button"
-            class="home-section-title font-bold tracking-tight text-fg transition-colors hover:text-accent"
-            :title="t('home.styleToggle')"
-            @click="playlistListMode = !playlistListMode"
-          >{{ t("home.playlists") }}</button>
-          <span v-if="!playlistListMode" class="home-rail-pages font-medium text-muted">{{ playlistPage }}/{{ playlistPageTotal }}</span>
+          <p class="home-section-title font-bold tracking-tight text-fg">{{ t("home.playlists") }}</p>
+          <span v-if="homePlaylistCards.length" class="home-rail-pages font-medium text-muted">{{ homePlaylistCards.length }}</span>
         </div>
-        <div v-if="playlistListMode" class="home-list-stack home-pb-rail">
+        <div class="home-playlist-grid home-pb-rail">
           <button
             v-for="card in homePlaylistCards"
-            :key="`home-pl-row-${card.key}`"
+            :key="`home-pl-${card.key}`"
             type="button"
-            class="home-list-item flex w-full items-center text-left"
+            class="home-rail-card flex min-w-0 cursor-pointer flex-col text-left"
             @click="onPlaylistCard(card)"
           >
-            <div class="home-list-cover ak-clip-tr relative shrink-0 overflow-hidden" :style="{ backgroundColor: card.color ?? 'var(--accent)' }">
-              <PlaylistCover v-if="card.playlist" :playlist="card.playlist" :icon-size="16" class="h-full w-full" />
-              <span v-else class="home-list-initial absolute inset-0 grid place-items-center font-black text-white/90">{{ card.initial ?? card.title.charAt(0) }}</span>
+            <div class="home-card-cover ak-clip-tr relative aspect-square w-full overflow-hidden" :style="{ backgroundColor: card.color ?? 'var(--accent)' }">
+              <PlaylistCover v-if="card.playlist" :playlist="card.playlist" :icon-size="22" class="h-full w-full" />
+              <span v-else class="home-card-initial absolute inset-0 grid place-items-center font-black text-white/90">{{ card.initial ?? card.title.charAt(0) }}</span>
             </div>
-            <div class="home-list-caption min-w-0 flex-1">
+            <div class="home-mt-card w-full min-w-0">
               <p class="home-card-title truncate font-medium">{{ card.title }}</p>
-              <p class="home-card-artist home-mt-caption truncate text-muted">{{ card.subtitle }}</p>
+              <p class="home-card-artist truncate text-muted">{{ card.subtitle }}</p>
             </div>
           </button>
-        </div>
-        <div v-else ref="playlistRailHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
-          <Virtualizer horizontal :data="homePlaylistIndexes" :item-size="railSlotW">
-            <template #default="{ item: i }">
-              <div v-if="homePlaylistCards[i]" :style="{ width: `${railSlotW}px` }">
-                <button
-                  :key="`home-pl-${homePlaylistCards[i]!.key}`"
-                  type="button"
-                  class="home-rail-card flex shrink-0 cursor-pointer flex-col text-left"
-                  :style="{ width: `${railCardW}px` }"
-                  @click="onPlaylistCard(homePlaylistCards[i]!)"
-                >
-                  <div class="flex justify-start">
-                    <div class="home-card-cover ak-clip-tr relative aspect-square overflow-hidden" :style="{ height: `${railCover}px`, backgroundColor: homePlaylistCards[i]!.color ?? 'var(--accent)' }">
-                      <PlaylistCover v-if="homePlaylistCards[i]!.playlist" :playlist="homePlaylistCards[i]!.playlist!" :icon-size="22" class="h-full w-full" />
-                      <span v-else class="home-card-initial absolute inset-0 grid place-items-center font-black text-white/90">{{ homePlaylistCards[i]!.initial ?? homePlaylistCards[i]!.title.charAt(0) }}</span>
-                    </div>
-                  </div>
-                  <div class="home-mt-card w-full min-w-0">
-                    <p class="home-card-title truncate font-medium">{{ homePlaylistCards[i]!.title }}</p>
-                    <p class="home-card-artist truncate text-muted">{{ homePlaylistCards[i]!.subtitle }}</p>
-                  </div>
-                </button>
-              </div>
-            </template>
-          </Virtualizer>
+          <div v-if="!homePlaylistCards.length" class="flex min-w-0 flex-col">
+            <div class="home-card-cover ak-clip-tr relative aspect-square w-full overflow-hidden border border-line bg-surface">
+              <span class="home-card-initial absolute inset-0 grid place-items-center font-black text-dim">♪</span>
+            </div>
+            <div class="home-mt-card w-full min-w-0">
+              <p class="home-card-title truncate font-medium text-muted">{{ EMPTY_SLOT_NAME }}</p>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -988,7 +1018,7 @@ function onSlotBCard(card: ShellCard) {
             :title="t('home.styleToggle')"
             @click="queueListMode = !queueListMode"
           >{{ t("home.queue") }}</button>
-          <span v-if="!queueListMode && homeQueue.length" class="home-rail-pages font-medium text-muted">{{ queuePage }}/{{ queuePageTotal }}</span>
+          <span v-if="!queueListMode && homeQueue.length" class="home-rail-pages font-medium text-muted">{{ homeQueue.length }}</span>
         </div>
         <div v-if="queueListMode" class="home-list-stack home-pb-rail">
           <article
@@ -1078,9 +1108,9 @@ function onSlotBCard(card: ShellCard) {
                 @click="segA = segA === 'playlists' ? 'albums' : 'playlists'"
               >{{ segA === 'playlists' ? t("nav.playlists") : t("nav.albums") }}</button>
             </div>
-            <span class="home-rail-pages font-medium text-muted">{{ slotAPage }}/{{ slotAPageTotal }}</span>
+            <span class="home-rail-pages font-medium text-muted">{{ slotACards.length }}</span>
           </div>
-          <div ref="slotAHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rec-host--inline" :style="{ height: `${recCardW}px` }">
+          <div v-if="slotACards.length" ref="slotAHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rec-host--inline" :style="{ height: `${recCardW}px` }">
             <Virtualizer horizontal :data="slotAIndexes" :item-size="recSlotW">
               <template #default="{ item: i }">
                 <div v-if="slotACards[i]" :style="{ width: `${recSlotW}px` }">
@@ -1102,6 +1132,14 @@ function onSlotBCard(card: ShellCard) {
               </template>
             </Virtualizer>
           </div>
+          <div v-else class="home-pb-rail flex" :style="{ height: `${recCardW}px` }">
+            <div class="home-rec-card ak-clip-tr relative aspect-square shrink-0 overflow-hidden border border-line bg-surface" :style="{ width: `${recCardW}px` }">
+              <span class="home-rec-initial absolute inset-0 grid place-items-center font-black text-dim">♪</span>
+              <div class="home-pad-cover absolute inset-x-0 bottom-0">
+                <p class="home-rec-title truncate font-semibold text-muted">{{ EMPTY_SLOT_NAME }}</p>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- Slot B: artists ↔ years, filtered by context. -->
@@ -1115,9 +1153,9 @@ function onSlotBCard(card: ShellCard) {
                 @click="segB = segB === 'artists' ? 'years' : 'artists'"
               >{{ segB === 'artists' ? t("nav.artists") : t("nav.years") }}</button>
             </div>
-            <span class="home-rail-pages font-medium text-muted">{{ slotBPage }}/{{ slotBPageTotal }}</span>
+            <span class="home-rail-pages font-medium text-muted">{{ slotBCards.length }}</span>
           </div>
-          <div ref="slotBHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
+          <div v-if="slotBCards.length" ref="slotBHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
             <Virtualizer horizontal :data="slotBIndexes" :item-size="railSlotW">
               <template #default="{ item: i }">
                 <div v-if="slotBCards[i]" :style="{ width: `${railSlotW}px` }">
@@ -1137,6 +1175,16 @@ function onSlotBCard(card: ShellCard) {
               </template>
             </Virtualizer>
           </div>
+          <div v-else class="home-pb-rail flex" :style="{ height: `${railCardH}px` }">
+            <div class="home-rail-card flex shrink-0 flex-col" :style="{ width: `${railCardW}px` }">
+              <div class="home-card-cover ak-clip-tr relative aspect-square overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
+                <span class="home-card-initial absolute inset-0 grid place-items-center font-black text-dim">♪</span>
+              </div>
+              <div class="home-mt-card w-full min-w-0">
+                <p class="home-card-title truncate font-medium text-muted">{{ EMPTY_SLOT_NAME }}</p>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- Slot C: genres ↔ tracks, filtered by context. -->
@@ -1150,9 +1198,9 @@ function onSlotBCard(card: ShellCard) {
                 @click="segC = segC === 'genres' ? 'tracks' : 'genres'"
               >{{ segC === 'genres' ? t("nav.genres") : t("nav.tracks") }}</button>
             </div>
-            <span v-if="segC === 'genres'" class="home-rail-pages font-medium text-muted">{{ slotCPage }}/{{ slotCPageTotal }}</span>
+            <span v-if="segC === 'genres'" class="home-rail-pages font-medium text-muted">{{ slotCCards.length }}</span>
           </div>
-          <div v-if="segC === 'genres'" ref="slotCGenreHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
+          <div v-if="segC === 'genres' && slotCCards.length" ref="slotCGenreHost" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
             <Virtualizer horizontal :data="slotCGenreIndexes" :item-size="railSlotW">
               <template #default="{ item: i }">
                 <div v-if="slotCCards[i]" :style="{ width: `${railSlotW}px` }">
@@ -1172,7 +1220,17 @@ function onSlotBCard(card: ShellCard) {
               </template>
             </Virtualizer>
           </div>
-          <div v-else ref="slotGridHost" class="home-added-wall home-gap-y-grid">
+          <div v-else-if="segC === 'genres'" class="home-pb-rail flex" :style="{ height: `${railCardH}px` }">
+            <div class="home-rail-card flex shrink-0 flex-col" :style="{ width: `${railCardW}px` }">
+              <div class="home-card-cover ak-clip-tr relative aspect-square overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
+                <span class="home-card-initial absolute inset-0 grid place-items-center font-black text-dim">♪</span>
+              </div>
+              <div class="home-mt-card w-full min-w-0">
+                <p class="home-card-title truncate font-medium text-muted">{{ EMPTY_SLOT_NAME }}</p>
+              </div>
+            </div>
+          </div>
+          <div v-else-if="slotCTrackRows.length" ref="slotGridHost" class="home-added-wall home-gap-y-grid">
             <Virtualizer
               :data="slotCTrackRows"
               :item-size="addRowHeight"
@@ -1211,6 +1269,16 @@ function onSlotBCard(card: ShellCard) {
                 </div>
               </template>
             </Virtualizer>
+          </div>
+          <div v-else class="home-pb-rail flex">
+            <div class="home-rail-card flex shrink-0 flex-col" :style="{ width: `${railCardW}px` }">
+              <div class="home-card-cover ak-clip-tr relative aspect-square overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
+                <span class="home-card-initial absolute inset-0 grid place-items-center font-black text-dim">♪</span>
+              </div>
+              <div class="home-mt-card w-full min-w-0">
+                <p class="home-card-title truncate font-medium text-muted">{{ EMPTY_SLOT_NAME }}</p>
+              </div>
+            </div>
           </div>
         </section>
       </template>

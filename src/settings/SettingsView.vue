@@ -5,7 +5,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Check, ChevronLeft, ChevronRight, Library, Moon, Search, Sun, Trash2, User } from "@lucide/vue";
+import { Check, ChevronLeft, ChevronRight, Home, Moon, Search, Sun, Trash2, User } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { invoke } from "../core/api";
 import { formatBytes } from "../core/format";
@@ -21,6 +21,7 @@ import { useCacheStore } from "../download/cacheStore";
 import { useLyricsStore } from "../lyrics/lyricsStore";
 import { useSystemFonts } from "../core/fonts";
 import type { LyricProvider } from "../core/preferences";
+import { registerBackHandler } from "../core/backStack";
 import SettingsRow from "./SettingsRow.vue";
 import SourcesSettings from "../sources/SourcesSettings.vue";
 import LyricProviderOrder from "../lyrics/LyricProviderOrder.vue";
@@ -54,7 +55,7 @@ const groupRail = ref<HTMLElement | null>(null);
 
 type Frame = { kind: "category"; id: CategoryId } | { kind: "group"; category: CategoryId; id: string };
 const frames = ref<Frame[]>([]);
-const searchOpen = ref(false);
+const searchOpen = ref(true);
 const draft = ref("");
 const needle = computed(() => draft.value.trim().toLowerCase());
 const searching = computed(() => needle.value.length > 0);
@@ -73,6 +74,8 @@ const activeGroupMeta = computed(() => {
   return findGroup(category, group) ?? null;
 });
 const CRUMB_SEP = " > ";
+/** Empty band placeholder: a band stays on screen with a kaomoji, never blank. */
+const EMPTY_FACE = "(・ω・)";
 const trailLabels = computed<string[]>(() =>
   frames.value.map((frame) =>
     frame.kind === "category"
@@ -119,17 +122,20 @@ function openSearch() {
   searchOpen.value = true;
 }
 
-function closeSearch() {
-  searchOpen.value = false;
-  frames.value = [];
-  draft.value = "";
-}
-
-/** Back: clear the keyword first, then pop one frame, then leave the shell. */
+/** Back: clear the keyword first, then pop one frame, then leave for home. */
 function backDetail() {
   if (searching.value) draft.value = "";
   else if (frames.value.length > 0) frames.value = frames.value.slice(0, -1);
-  else closeSearch();
+  else emit("selectTab", "home");
+}
+
+/** Android back: same order as the chevron; `false` lets the shell leave. */
+function handleBack(): boolean {
+  // Hidden copies (the other layout branch) never consume the press.
+  if (!rootEl.value || rootEl.value.offsetParent === null) return false;
+  if (searching.value) { draft.value = ""; return true; }
+  if (frames.value.length > 0) { frames.value = frames.value.slice(0, -1); return true; }
+  return false;
 }
 
 function onSearchInput(event: Event) {
@@ -187,24 +193,32 @@ const FLING_PX_PER_MS = 0.35;
 let swipeStartX = 0;
 let swipeStartY = 0;
 let swipeAxis: "x" | "y" | null = null;
-let swipeRail = false;
+let swipeRailEl: HTMLElement | null = null;
 let swipeLastX = 0;
 let swipeLastT = 0;
 let swipeVelocity = 0;
 
-function swipeIsRail(target: EventTarget | null): boolean {
+/** Nearest sideways scroller above the touch target, if the gesture started on one. */
+function swipeRailOf(target: EventTarget | null): HTMLElement | null {
   let node = target as HTMLElement | null;
   while (node) {
-    if (node.classList && node.classList.contains("overflow-x-auto")) return true;
+    if (node.classList && node.classList.contains("overflow-x-auto")) return node;
     node = node.parentElement;
   }
-  return false;
+  return null;
+}
+
+/** A rail owns the sideways gesture until its travel runs out, then the page. */
+function railAtEdge(rail: HTMLElement | null, dx: number): boolean {
+  if (!rail) return true;
+  const max = Math.max(0, rail.scrollWidth - rail.clientWidth);
+  return dx < 0 ? rail.scrollLeft >= max - 2 : rail.scrollLeft <= 2;
 }
 
 function onSwipeStart(event: TouchEvent) {
   const touch = event.touches[0];
   if (!touch) return;
-  swipeRail = swipeIsRail(event.target);
+  swipeRailEl = swipeRailOf(event.target);
   swipeAxis = null;
   swipeStartX = touch.clientX;
   swipeStartY = touch.clientY;
@@ -214,7 +228,6 @@ function onSwipeStart(event: TouchEvent) {
 }
 
 function onSwipeMove(event: TouchEvent) {
-  if (swipeRail) return;
   const touch = event.touches[0];
   if (!touch) return;
   if (swipeAxis === null) {
@@ -233,14 +246,16 @@ function onSwipeMove(event: TouchEvent) {
 }
 
 function onSwipeEnd() {
-  swipeRail = false;
-  if (swipeAxis !== "x") { swipeAxis = null; return; }
+  if (swipeAxis !== "x") { swipeAxis = null; swipeRailEl = null; return; }
   const dx = swipeLastX - swipeStartX;
   const swiped = Math.abs(dx) > SWIPE_PX || Math.abs(swipeVelocity) > FLING_PX_PER_MS;
+  const rail = swipeRailEl;
   swipeAxis = null;
+  swipeRailEl = null;
   if (!swiped) return;
-  if (!indexMode.value && dx < 0) openSearch();
-  else if (indexMode.value && dx > 0) backDetail();
+  if (!railAtEdge(rail, dx)) return;
+  if (dx > 0) backDetail();
+  else if (dx < 0 && !indexMode.value) openSearch();
 }
 
 function bindShellGesture() {
@@ -363,8 +378,11 @@ const avatarInitial = computed(() => {
 const syncTargetName = computed(() => sources.sources.find((source) => source.id === sources.syncId)?.name ?? null);
 const categoryGroups = computed(() => activeCategoryMeta.value?.groups ?? []);
 
+let unregisterBack = () => {};
+
 onMounted(() => {
   bindShellGesture();
+  unregisterBack = registerBackHandler(handleBack);
   void invoke<string>("get_cache_dir").then((dir) => (cacheDir.value = dir)).catch(() => {});
   void invoke<{ streamEnabled: boolean; prefetchSeconds: number; maxConcurrentDownloads: number }>("get_cache_config")
     .then((config) => {
@@ -379,6 +397,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unbindShellGesture();
+  unregisterBack();
   window.clearInterval(usageTimer);
   window.clearTimeout(flashTimer);
 });
@@ -427,11 +446,6 @@ onBeforeUnmount(() => {
   display: grid;
   gap: calc(var(--ch, 100vh) * 0.009);
   padding: calc(var(--ch, 100vh) * 0.014) calc(var(--cw, 100vw) * 0.038);
-}
-
-.settings-block + .settings-block,
-.settings-card > .settings-row + .settings-block {
-  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
 }
 
 .settings-block__label {
@@ -562,7 +576,7 @@ onBeforeUnmount(() => {
 </style>
 
 <template>
-  <div ref="rootEl" class="home-root-pad mx-auto w-full">
+  <div ref="rootEl" class="home-root-pad home-page-min mx-auto w-full">
     <!-- Header: the avatar folds into the search box; the right square keeps the
          library destination at every level. -->
     <div class="home-mt-card flex items-center gap-3">
@@ -598,11 +612,11 @@ onBeforeUnmount(() => {
       <button
         type="button"
         class="home-header__avatar ak-clip-tr grid shrink-0 place-items-center border border-line bg-surface active:scale-95"
-        :aria-label="t('nav.media')"
-        :title="t('nav.media')"
+        :aria-label="t('nav.home')"
+        :title="t('nav.home')"
         @click="emit('selectTab', 'home')"
       >
-        <Library :size="17" :stroke-width="2" class="text-dim" />
+        <Home :size="17" :stroke-width="2" class="text-dim" />
       </button>
     </div>
 
@@ -652,12 +666,13 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <!-- Level 2: the opened category's groups on the small card rail. -->
-      <section v-if="level >= 1" class="home-mt-section">
+      <!-- Level 2: the opened category's groups on the small card rail. The band
+           stays on screen with a kaomoji before a category is opened. -->
+      <section class="home-mt-section">
         <div class="home-mb-title home-mt-card flex items-center justify-between">
           <p class="home-section-title truncate font-bold tracking-tight">{{ activeCategoryMeta ? t(activeCategoryMeta.titleKey) : "" }}</p>
         </div>
-        <div ref="groupRail" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto">
+        <div v-if="categoryGroups.length" ref="groupRail" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto">
           <button
             v-for="group in categoryGroups"
             :key="group.id"
@@ -681,11 +696,22 @@ onBeforeUnmount(() => {
             </div>
           </button>
         </div>
+        <div v-else class="home-pb-rail flex" :style="{ height: 'calc(var(--ch, 100vh) * 0.25 / 3)' }">
+          <div class="flex shrink-0 flex-col" :style="{ width: 'calc(var(--ch, 100vh) * 0.25 / 3)' }">
+            <div class="ak-clip-tr relative aspect-square w-full overflow-hidden border border-line" style="background: var(--surface)">
+              <span class="absolute inset-0 grid place-items-center font-black text-dim">♪</span>
+            </div>
+            <div class="home-mt-card min-w-0">
+              <p class="home-card-title truncate font-medium text-muted">{{ EMPTY_FACE }}</p>
+            </div>
+          </div>
+        </div>
         <p v-if="level === 1" class="settings-note home-mt-card">{{ t("settings.rows.pickGroup") }}</p>
       </section>
 
-      <!-- Level 3: the concrete settings of the opened group. -->
-      <section v-if="level >= 2 && activeGroup" class="home-mt-section">
+      <!-- Level 3: the concrete settings of the opened group. Also always on
+           screen: an unopened group leaves one kaomoji block. -->
+      <section class="home-mt-section">
         <div class="home-mb-title home-mt-card flex items-center justify-between">
           <p class="home-section-title truncate font-bold tracking-tight">{{ activeGroupMeta ? t(activeGroupMeta.titleKey) : "" }}</p>
         </div>
@@ -694,7 +720,13 @@ onBeforeUnmount(() => {
              password field per source. -->
         <SourcesSettings v-if="activeGroup === 'sources'" />
 
-        <div v-else class="ak-clip-tr border border-line bg-surface settings-card">
+        <div v-else-if="!activeGroup" class="settings-list">
+          <div class="settings-row flex items-center">
+            <p class="home-card-title truncate font-medium text-muted">{{ EMPTY_FACE }}</p>
+          </div>
+        </div>
+
+        <div v-else class="settings-list">
           <template v-if="activeGroup === 'profile'">
             <SettingsRow :data-setting="'profile.nickname'" :class="{ 'is-flash': flashId === 'profile.nickname' }" :title="t('settings.profile.nickname')" :hint="t('settings.profile.desc')">
               <template #control>

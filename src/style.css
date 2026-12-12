@@ -522,6 +522,33 @@ html[data-accent="blue"] {
   /* Folded-list alternative for a home section: rows stack vertically inside the
      content gutter, one row gap between them. Rows skip layout/paint while off
      screen so a long queue stays cheap without a second virtualizer. */
+  /* Home playlist band: three columns, extra entries wrap into new rows and the
+     rows grow without a cap. */
+  .home-playlist-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: calc(var(--cw) * 0.033 * var(--rail-scale, 1));
+    row-gap: calc(var(--ch, 100vh) * 0.022 * var(--rail-scale, 1));
+  }
+
+  /* Settings level three: every row is its own folded-list block instead of a
+     single glued card, so blocks read like the queue list family. */
+  .settings-list {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .settings-list > * {
+    overflow: hidden;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    clip-path: polygon(0 0, calc(100% - calc(10px * var(--rail-scale, 1))) 0, 100% calc(10px * var(--rail-scale, 1)), 100% 100%, 0 100%);
+  }
+
+  .settings-list > * + * {
+    margin-top: calc(var(--ch, 100vh) * 0.012 * var(--rail-scale, 1));
+  }
+
   .home-list-stack {
     display: flex;
     flex-direction: column;
@@ -753,6 +780,12 @@ html[data-accent="blue"] {
 
   /* Spacing follows the same three-limit model: a horizontal gap takes a width
      budget capped by a height fraction; vertical rhythm takes a height budget. */
+  /* Page shell height: the page must fill the viewport (not just its content),
+     so a swipe anywhere on the blank lower area still reaches the page gesture. */
+  .home-page-min {
+    min-height: var(--ch, 100vh);
+  }
+
   .home-root-pad {
     padding-left: calc(var(--cw) * 0.067 * var(--rail-scale, 1));
     padding-right: calc(var(--cw) * 0.067 * var(--rail-scale, 1));
@@ -777,7 +810,8 @@ html[data-accent="blue"] {
     margin-left: 0;
     margin-right: calc(var(--cw) * -0.067 * var(--rail-scale, 1));
     padding-left: 0;
-    padding-right: 0;
+    /* Trailing gutter: even a bleed rail keeps its last card off the screen edge. */
+    padding-right: calc(var(--cw) * 0.044 * var(--rail-scale, 1));
     /* Horizontal rail: own the sideways gesture for native momentum/inertia,
        but keep vertical gestures free to bubble up to the ancestor list scroll. */
     overflow-y: hidden;
@@ -791,6 +825,9 @@ html[data-accent="blue"] {
      the content right edge (same right edge as the section chip). */
   .home-scroll-pad.overflow-x-auto.rec-host--bleed {
     margin-right: calc(var(--cw) * -0.067 * var(--rail-scale, 1));
+    /* Trailing gutter: the last bleed card keeps its distance from the screen
+       edge instead of ending flush against it. */
+    padding-right: calc(var(--cw) * 0.044 * var(--rail-scale, 1));
   }
   .home-scroll-pad.overflow-x-auto.rec-host--inline,
   .home-scroll-pad.overflow-x-auto.rail-host--inline {

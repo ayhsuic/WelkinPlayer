@@ -8,9 +8,11 @@ import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
 import { useI18n } from "vue-i18n";
 import { describeError, invoke } from "./core/api";
 import { listen } from "@tauri-apps/api/event";
+import { exit as exitApp, onBackButtonPress } from "@tauri-apps/api/app";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { initAudio, resumeAt } from "./playback/audio";
 import { accents, mainNavTabs, type MainTab } from "./core/app";
+import { runBackHandlers } from "./core/backStack";
 import type { Accent, Theme, View } from "./core/app";
 import { albumKey, primaryArtist } from "./library/grouping";
 import { trackKey, type SourceKind } from "./sources/sources";
@@ -443,6 +445,20 @@ function navigate(nextView: View) {
   // Returning to the wall re-grows the playing track into the centred card.
   if (nextView === "wall") wallFocusToken.value += 1;
 }
+/**
+ * Android hardware/gesture back. The page on screen gets the first say (it pops
+ * one frame, clears a keyword or closes a detail); only when nobody consumes the
+ * press does the shell step back — settings -> home, overlay -> its page, and
+ * finally the app leaves.
+ */
+async function consumeBack() {
+  if (runBackHandlers()) return;
+  if (sheetTab.value === "settings") { onTabSelect("home"); return; }
+  if (view.value !== "library" && view.value !== "wall") { navigate(baseView.value); return; }
+  if (sheetOpen.value) { closeSheet(); return; }
+  try { await exitApp(0); } catch { window.history.back(); }
+}
+
 /** Open settings from the home avatar; land both the drawer tab and main view on settings. */
 function openSettings() {
   sheetTab.value = "settings";
@@ -564,8 +580,16 @@ function onGlobalKeydown(event: KeyboardEvent) {
   player.togglePlayback();
 }
 
-onMounted(() => { updateLandscape(); window.addEventListener("resize", updateLandscape); window.addEventListener("hashchange", syncViewFromHash); window.addEventListener("keydown", onGlobalKeydown); window.addEventListener("beforeunload", savePlaybackPositionOnLeave); window.addEventListener("pagehide", savePlaybackPositionOnLeave); document.addEventListener("visibilitychange", onVisibilityChange); document.addEventListener("scroll", onScrollCapture, true); void initAudio(); void network.start(); void cache.start(); bootMediaControl(); void invoke<string>("ping").catch((error) => console.warn("[welkin] ping failed", describeError(error))); void bootstrap(); });
-onUnmounted(() => { savePlaybackPosition(true); stopMediaControl(); window.removeEventListener("resize", updateLandscape); window.removeEventListener("hashchange", syncViewFromHash); window.removeEventListener("keydown", onGlobalKeydown); window.removeEventListener("beforeunload", savePlaybackPositionOnLeave); window.removeEventListener("pagehide", savePlaybackPositionOnLeave); document.removeEventListener("visibilitychange", onVisibilityChange); document.removeEventListener("scroll", onScrollCapture, true); unlistenPlayback?.(); unlistenPlayback = null; void profile.flush(); });
+let unlistenBack: UnlistenFn | null = null;
+onMounted(() => { updateLandscape(); window.addEventListener("resize", updateLandscape); window.addEventListener("hashchange", syncViewFromHash); window.addEventListener("keydown", onGlobalKeydown); window.addEventListener("beforeunload", savePlaybackPositionOnLeave); window.addEventListener("pagehide", savePlaybackPositionOnLeave); document.addEventListener("visibilitychange", onVisibilityChange); document.addEventListener("scroll", onScrollCapture, true); void initAudio(); void network.start(); void cache.start(); bootMediaControl(); void invoke<string>("ping").catch((error) => console.warn("[welkin] ping failed", describeError(error))); void bootstrap();
+  // Only a Tauri webview has the hardware back button; the browser build skips it.
+  if ("__TAURI_INTERNALS__" in window) {
+    onBackButtonPress(() => { void consumeBack(); })
+      .then((stop) => { unlistenBack = () => { void stop.unregister(); }; })
+      .catch((error) => console.warn("[welkin] back button listener failed", error));
+  }
+});
+onUnmounted(() => { savePlaybackPosition(true); stopMediaControl(); window.removeEventListener("resize", updateLandscape); window.removeEventListener("hashchange", syncViewFromHash); window.removeEventListener("keydown", onGlobalKeydown); window.removeEventListener("beforeunload", savePlaybackPositionOnLeave); window.removeEventListener("pagehide", savePlaybackPositionOnLeave); document.removeEventListener("visibilitychange", onVisibilityChange); document.removeEventListener("scroll", onScrollCapture, true); unlistenPlayback?.(); unlistenPlayback = null; unlistenBack?.(); unlistenBack = null; void profile.flush(); });
 
 // Mirror the Rust playback context into the store. The queue / play intent / next
 // / previous all live in Rust now; this is the single channel that keeps the UI

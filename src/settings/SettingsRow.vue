@@ -55,9 +55,7 @@ function activate() {
   transition: background-color 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.settings-row + .settings-row {
-  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-}
+/* Rows are separate blocks in `settings-list`; no shared divider line. */
 
 .settings-row.is-clickable {
   cursor: pointer;
