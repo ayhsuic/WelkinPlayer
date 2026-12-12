@@ -1,8 +1,8 @@
 # 后端变更清单
 
-口径：截至提交 `ea3f672`（分支 `android-build`），只统计 `src-tauri`（Rust 主体 + 随它一起删的 Kotlin / 前端资源）与 `tauri.conf.json`、`Cargo.toml`。前端 `src/` 本轮未删任何文件。
+口径：截至提交 `4db7392`（分支 `android-build`），只统计 `src-tauri`（Rust 主体 + 随它一起删的 Kotlin / 前端资源）与 `tauri.conf.json`、`Cargo.toml`。前端 `src/` 本轮未删任何文件。
 
-Rust 源：**28,703 → 23,219 行**（-5,484），文件 59 → 49 个。
+Rust 源：**28,703 → 22,955 行**（-5,748），文件 59 → 49 个。
 
 ## 一、三轮提交总览
 
@@ -11,8 +11,9 @@ Rust 源：**28,703 → 23,219 行**（-5,484），文件 59 → 49 个。
 | `10235f0` | 删 Rust 侧与前端的重复歌词实现 | 8 | +7 / -2,340 |
 | `e7d49ee` | 删浮动歌词与桌面平台残留 | 20 | +263 / -7,139 |
 | `ea3f672` | 删许可验证、更新检查与媒体控制的桌面半 | 7 | +37 / -1,632 |
+| `4db7392` | 清 10 个注册但无人调用的孤儿命令 | 13 | -289 |
 
-净删 11,111 行，其中 3,393 行是 `Cargo.lock` 自动收敛，其余是 Rust 源、Kotlin 与前端资源文件。
+净删 11,400 行，其中 3,393 行是 `Cargo.lock` 自动收敛，其余是 Rust 源、Kotlin 与前端资源文件。
 
 ## 二、已删除：与前端重复的歌词实现
 
@@ -80,48 +81,50 @@ Rust 源：**28,703 → 23,219 行**（-5,484），文件 59 → 49 个。
 
 它们直接读写 `engine.shared()` 的实时状态，DSP 链（biquad / fade / reverb / delay / limiter）已在 `playback/` 内实现，接上 UI 即可生效，不需要补后端。前端目前没有任何均衡器、音效、限幅器入口。
 
-## 六、前端已弃用、后端仍注册的旧命令
+## 六、已清理的孤儿命令（第四轮）
 
-`audio_load` / `audio_play` / `audio_pause` / `audio_stop` / `audio_state` / `audio_devices` 已被 `playback_*` 全套取代：队列 context 直接驱动引擎，播放状态由 `playback_restore` 与事件回推，不再需要这些单点命令。按你的要求这些保留，未删。
+上一版列出的 10 个「注册但两侧都无人调用」的命令已全部删除，同时清掉由它们带出的死代码。
 
-另有 10 个注册但两侧都无人调用的命令，可在下一轮清掉：
-
-| 命令 | 现状 |
+| 命令 | 删除依据 |
 | --- | --- |
-| `build_sponsor_claim` | 许可模块删除后彻底成为孤儿，无任何调用方 |
-| `get_install_id` | 仅 `lib.rs` 启动时自用，不需要暴露成 IPC |
+| `build_sponsor_claim` | 许可模块删除后无任何调用方，claim 已没有消费者 |
 | `read_track_metadata` | 前端统一用 `read_track_metadata_batch` |
-| `get_cover` | 前端用 `get_cached_cover` / `cover_path` |
 | `get_cached_metadata` | 前端用 `load_cached_tracks` |
+| `get_cover` | 前端用 `get_cached_cover` / `cover_path` |
 | `list_source_audio` | 前端用 `list_source_audio_under` / `list_source_directory` |
 | `playback_state` | 前端用 `playback_restore` |
 | `media_control_position` | 前端只走 `media_control_update` 全量快照 |
 | `lyric_sidecar_path` | 前端只调 `save_track_lyrics` |
-| `echo` | Tauri 模板残留 |
+| `echo` | Tauri 模板残留，只被自己的测试使用 |
+| `get_install_id` | 仅启动期自用，撤销 IPC 暴露，函数保留 |
+
+连带删除的死代码：`profile::local_nickname`（只服务 claim）、`Context::snapshot`（只服务 `playback_state`）、`android::media_control_position` 与 Kotlin 侧 `MediaControlBridge/MediaPlaybackService.updatePosition`（只服务那条命令）。
+
+仍保留、但前端确实没接的只剩 12 个 `audio_*`，其中 6 个是待做 UI 的均衡器/音效/限幅器（见上一节），6 个是被 `playback_*` 取代的历史命令（`audio_load` / `audio_play` / `audio_pause` / `audio_stop` / `audio_state` / `audio_devices`），按你的要求保留未删。
 
 ## 七、当前后端体量
 
 | 目录 / 文件 | 行数 | 职责 |
 | --- | --- | --- |
-| `playback/` | 9,457 | 解码渲染、队列与播放上下文、DSP、智能过渡；`engine.rs` 5,007、`context.rs` 1,861 |
+| `playback/` | 9,443 | 解码渲染、队列与播放上下文、DSP、智能过渡；`engine.rs` 5,007、`context.rs` 1,861 |
 | `analysis.rs` | 3,705 | BPM / 调性 / 响度分析与缓存 |
-| `commands/` | 3,488 | IPC 层；`media.rs` 955 最大，其余按域切分 |
+| `commands/` | 3,289 | IPC 层；`media.rs` 897 最大，其余按域切分 |
 | `data/` | 3,081 | WebDAV 客户端（`dav.rs` 1,382）、标签解析（`metadata.rs` 819）、来源与续播 |
 | `streaming/` | 1,856 | 流式缓存与手动缓存 |
-| `platform/` | 899 | `android.rs` 652（JNI/MediaSession/SAF/字体）、`media_control.rs` 190、`fonts.rs` 49 |
+| `platform/` | 858 | `android.rs` 621（JNI/MediaSession/SAF/字体）、`media_control.rs` 180、`fonts.rs` 49 |
 | `core/` | 451 | 错误、日志、网络、兼容层 |
-| `lib.rs` + `main.rs` | 282 | 命令注册与启动 |
+| `lib.rs` + `main.rs` | 272 | 命令注册与启动 |
 
-IPC 现状：注册 112 个命令，前端调用 83 个。
+IPC 现状：注册 102 个命令，前端调用 83 个，其余 19 个是 12 个 `audio_*` 加 7 个由变量名动态调用（`probe_track`、`load_sort_readings`、`save_library_cache`、`playback_play` 等）。
 
 ## 八、仍未决
 
 - `sponsor.rs`：`get_install_id` 是启动期自用，`build_sponsor_claim` 随许可删除已无消费者，是否整块删掉待定。
 - `gen/android` 是否软链到仓库外，减少一层目录嵌套（CLI 写死路径，只能软链）。
-- 上面 10 个孤儿命令、6 个旧 `audio_*` 命令的去留。
+- 6 个旧 `audio_*` 命令的去留（已确认保留，可随时再清）。
 
 ## 附：验证
 
-- `cargo check --target aarch64-linux-android`：三轮提交各自 0 error 0 warning
+- `cargo check --target aarch64-linux-android`：四轮提交各自 0 error 0 warning
 - `pnpm exec vue-tsc --noEmit`、`pnpm build`：通过
-- Android CI（run 48974144780，`ea3f672`）：success，debug APK 已产出
+- Android CI：`ea3f672`（run 48974144780）success；`4db7392` 打包结果见当轮 CI
