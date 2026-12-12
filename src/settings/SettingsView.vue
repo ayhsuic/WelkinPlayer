@@ -85,7 +85,6 @@ const trailLabels = computed<string[]>(() =>
 );
 
 /** `设置 > 常规 > 外观`: the root crumb, then one step per pushed frame. */
-const crumbText = computed(() => [t("settings.search.root"), ...trailLabels.value].join(CRUMB_SEP));
 
 /** Rows each group owns; also the count printed under a group card. */
 const GROUP_ROWS: Record<string, string[]> = {
@@ -599,7 +598,7 @@ onBeforeUnmount(() => {
           <ChevronLeft :size="18" :stroke-width="2" />
         </button>
         <Search :size="17" :stroke-width="2" class="shrink-0 text-dim" />
-        <span class="shrink-0 select-none text-sm text-dim">{{ crumbText }}{{ CRUMB_SEP }}</span>
+        <span v-if="trailLabels.length" class="shrink-0 truncate text-sm text-dim">{{ trailLabels.join(CRUMB_SEP) }}{{ CRUMB_SEP }}</span>
         <input
           :value="draft"
           type="search"

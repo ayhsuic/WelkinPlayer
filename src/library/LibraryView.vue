@@ -183,11 +183,14 @@ const trailLabels = computed<string[]>(() =>
   frames.value.map((f) => (f.kind === "text" ? f.text : entityLabel(f))),
 );
 
-/** Separator between index levels shown inside the search box text. */
-const CRUMB_SEP = " > ";
-
+/** The "资源库 >" prefix is kept in the markup but hidden: the search box starts
+ *  straight at the keyword, and breadcrumb levels only appear once drilled in. */
+const SHOW_ROOT_CRUMB = false;
 /** Root label prefixed to every drill-down breadcrumb in the open search box. */
 const rootLabel = computed(() => t("home.libraryRoot"));
+
+/** Separator between index levels shown inside the search box text. */
+const CRUMB_SEP = " > ";
 
 function onSearchInput(event: Event) {
   draft.value = (event.target as HTMLInputElement).value;
@@ -198,22 +201,36 @@ function openSearch() { searchOpen.value = true; }
 /** Fold the search box back to the square icon and return to the overview. */
 function closeSearch() { searchOpen.value = false; frames.value = []; draft.value = ""; }
 
-/** Tap a matched card: commit the active keyword as a text layer, then push the entity.
- *  One entity per kind: tapping a second playlist replaces the first instead of
- *  stacking 资源库 > 歌单1 > 歌单2. Different kinds (artist > album) still nest. */
+/** Tap a matched card: feed the active keyword in as a text layer, then push the
+ *  entity. The stack is a path, never a loop and never a reshuffle:
+ *  - the target is already in the stack  -> truncate back to that layer;
+ *  - the stack holds another item of the same kind -> drop that layer and
+ *    everything derived from it, then push the new item;
+ *  - otherwise append.
+ *  So 歌单1 > 歌单2 never stacks, and 歌手A > 专辑X > 歌手B becomes 歌手B instead
+ *  of 专辑X > 歌手B. */
 function openDetail(entityKind: EntityKind, key: string) {
-  const next: Frame[] = frames.value.filter(
-    (frame) => frame.kind === "text" || frame.entityKind !== entityKind,
+  const layers = frames.value.slice();
+  const at = layers.findIndex(
+    (frame) => frame.kind === "entity" && frame.entityKind === entityKind,
   );
-  const pending = draft.value.trim();
-  if (pending) next.push({ kind: "text", text: pending });
-  const top = next[next.length - 1];
-  if (top && top.kind === "entity" && top.entityKind === entityKind && top.key === key) {
-    frames.value = next;
-    draft.value = "";
-    return;
+  let next: Frame[];
+  if (at >= 0) {
+    const same = layers[at].kind === "entity" && layers[at].key === key;
+    next = layers.slice(0, same ? at + 1 : at);
+    if (same) {
+      frames.value = next;
+      draft.value = "";
+      return;
+    }
+  } else {
+    next = layers;
+    const pending = draft.value.trim();
+    const tail = next[next.length - 1];
+    const repeated = tail && tail.kind === "text" && tail.text.trim().toLowerCase() === pending.toLowerCase();
+    if (pending && !repeated) next = [...next, { kind: "text", text: pending }];
   }
-  next.push({ kind: "entity", entityKind, key });
+  next = [...next, { kind: "entity", entityKind, key }];
   frames.value = next;
   draft.value = "";
   // Slot A narrows to the tapped item (see slotACards): it becomes the only
@@ -851,7 +868,7 @@ function onSlotBCard(card: ShellCard) {
           <ChevronLeft :size="18" :stroke-width="2" />
         </button>
         <Search :size="17" :stroke-width="2" class="shrink-0 text-dim" />
-        <span class="shrink-0 select-none text-sm text-dim">{{ rootLabel }}{{ CRUMB_SEP }}</span>
+        <span v-if="SHOW_ROOT_CRUMB" class="shrink-0 select-none text-sm text-dim">{{ rootLabel }}{{ CRUMB_SEP }}</span>
         <span v-if="trailLabels.length" class="shrink-0 truncate text-sm text-dim">{{ trailLabels.join(CRUMB_SEP) }}{{ CRUMB_SEP }}</span>
         <input
           :value="draft"
