@@ -253,8 +253,9 @@ function onSwipeEnd() {
   swipeRailEl = null;
   if (!swiped) return;
   if (!railAtEdge(rail, dx)) return;
-  if (dx > 0) backDetail();
-  else if (dx < 0 && !indexMode.value) openSearch();
+  // Page strip is 设置 | 首页 | 资源库, home in the middle: inside a drill-down a
+  // left drag pops one level; at the root it returns to the home page on the right.
+  if (dx < 0) backDetail();
 }
 
 function bindShellGesture() {

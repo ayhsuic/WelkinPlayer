@@ -73,6 +73,7 @@ const EMPTY_SLOT_NAME = "(・ω・)";
  *  their titles, exactly like the two home sections did before. */
 const REC_BLEED_KEY = "welkin.home.recBleedMode";
 const QUEUE_LIST_KEY = "welkin.home.queueListMode";
+const PLAYLIST_FOLD_KEY = "welkin.home.playlistFoldMode";
 function readStoredFlag(key: string, fallback: boolean): boolean {
   const raw = localStorage.getItem(key);
   if (raw === null) return fallback;
@@ -83,11 +84,15 @@ function readStoredFlag(key: string, fallback: boolean): boolean {
 // last card aligns to the content right edge. Toggled from the section title.
 const recBleedMode = ref(readStoredFlag(REC_BLEED_KEY, true));
 watch(recBleedMode, (value) => localStorage.setItem(REC_BLEED_KEY, value ? "1" : "0"));
-// Folded-list alternative for the queue; tapping the section title flips the
-// layout and the choice survives a restart. Home playlists have no rail any
-// more: they always read as a three-column grid.
+// Section-title style toggles (the home page is the reference for every page):
+// 1st rail -> bleed margin on/off, 2nd rail -> folded 3-row columns, 3rd rail ->
+// endless vertical list. Each choice survives a restart.
 const queueListMode = ref(readStoredFlag(QUEUE_LIST_KEY, false));
 watch(queueListMode, (value) => localStorage.setItem(QUEUE_LIST_KEY, value ? "1" : "0"));
+// Home playlists: default rail (same small card as the queue rail), title tap
+// folds it into three-row columns with the cover on the left.
+const playlistFoldMode = ref(readStoredFlag(PLAYLIST_FOLD_KEY, false));
+watch(playlistFoldMode, (value) => localStorage.setItem(PLAYLIST_FOLD_KEY, value ? "1" : "0"));
 
 /** First nickname glyph for the home avatar; falls back to the person icon when unnamed. */
 const avatarInitial = computed(() => {
@@ -324,10 +329,12 @@ function onSwipeEnd() {
   swipeRailEl = null;
   if (!swiped) return;
   if (!railAtEdge(rail, dx)) return;
+  // The three pages sit side by side as 设置 | 首页 | 资源库 with home in the
+  // middle: dragging the content left reveals the page on the right (library),
+  // dragging it right reveals the page on the left (settings).
   if (mode.value === "overview" && dx < 0) openSearch();
+  else if (mode.value === "overview" && dx > 0) emit("settings");
   else if (mode.value === "index" && dx > 0) backDetail();
-  // Index root, left swipe: the next page in the strip is settings.
-  else if (mode.value === "index" && dx < 0 && frames.value.length === 0 && !searching.value) emit("settings");
 }
 
 function bindShellGesture() {
@@ -469,6 +476,14 @@ const contextTracks = computed<Track[]>(() => {
   }
   if (needle.value) pool = pool.filter((t) => trackMatches(t, needle.value));
   return pool;
+});
+/** Folded playlist rail: the same cards chunked three per column. */
+const playlistColumns = computed<ShellCard[][]>(() => {
+  const out: ShellCard[][] = [];
+  for (let i = 0; i < homePlaylistCards.value.length; i += 3) {
+    out.push(homePlaylistCards.value.slice(i, i + 3));
+  }
+  return out;
 });
 
 /** Slot A: the top-level chooser (playlist/album wall) stays live for every
@@ -857,8 +872,20 @@ function onSlotBCard(card: ShellCard) {
       >
         <Library :size="17" :stroke-width="2" class="text-dim" />
       </button>
+      <!-- Index: square back to the home page, on the leading edge of the page
+           (settings keeps its own square on the trailing edge). -->
+      <button
+        v-if="mode === 'index'"
+        type="button"
+        class="home-header__avatar ak-clip-tr grid shrink-0 place-items-center border border-line bg-surface active:scale-95"
+        :aria-label="t('nav.home')"
+        :title="t('nav.home')"
+        @click="closeSearch"
+      >
+        <Home :size="17" :stroke-width="2" class="text-dim" />
+      </button>
       <!-- Index: expanded search bar carrying the breadcrumb path and back action. -->
-      <label v-else class="lib-search flex min-w-0 flex-1 items-center gap-3 border border-line bg-surface px-3 ak-clip-tr">
+      <label v-if="mode === 'index'" class="lib-search flex min-w-0 flex-1 items-center gap-3 border border-line bg-surface px-3 ak-clip-tr">
         <button
           type="button"
           class="grid shrink-0 place-items-center text-dim hover:text-fg"
@@ -879,17 +906,6 @@ function onSlotBCard(card: ShellCard) {
           @input="onSearchInput"
         />
       </label>
-      <!-- Index: square back to the home page, the same edge the home page uses. -->
-      <button
-        v-if="mode === 'index'"
-        type="button"
-        class="home-header__avatar ak-clip-tr ml-auto grid shrink-0 place-items-center border border-line bg-surface active:scale-95"
-        :aria-label="t('nav.home')"
-        :title="t('nav.home')"
-        @click="closeSearch"
-      >
-        <Home :size="17" :stroke-width="2" class="text-dim" />
-      </button>
     </div>
 
       <!-- Standalone track detail (long-press): a secondary page over the shell. -->
@@ -996,32 +1012,74 @@ function onSlotBCard(card: ShellCard) {
         </div>
       </section>
 
-      <!-- Home playlists: three columns per row, extra entries wrap to the next
-           row and the rows grow without a cap. Empty always keeps a kaomoji. -->
+      <!-- Home playlists (reference behaviour): a rail of small cards by
+           default; tapping the title folds it into three-row columns with the
+           cover on the left. Empty always keeps a kaomoji placeholder. -->
       <section>
         <div class="home-mb-title home-mt-section flex items-center justify-between">
-          <p class="home-section-title font-bold tracking-tight text-fg">{{ t("home.playlists") }}</p>
+          <button
+            type="button"
+            class="home-section-title font-bold tracking-tight text-fg transition-colors hover:text-accent"
+            :title="t('home.styleToggle')"
+            @click="playlistFoldMode = !playlistFoldMode"
+          >{{ t("home.playlists") }}</button>
           <span v-if="homePlaylistCards.length" class="home-rail-pages font-medium text-muted">{{ homePlaylistCards.length }}</span>
         </div>
-        <div class="home-playlist-grid home-pb-rail">
+
+        <!-- Folded: three rows per column, cover left / caption right. -->
+        <div v-if="playlistFoldMode && homePlaylistCards.length" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar home-recent-columns flex overflow-x-auto">
+          <div
+            v-for="(column, ci) in playlistColumns"
+            :key="`home-pl-col-${ci}`"
+            class="home-recent-col"
+            :style="{ width: 'min(calc(var(--cw) * 0.78), calc(var(--ch, 100vh) * 0.25 / 3 * 4.7))' }"
+          >
+            <button
+              v-for="card in column"
+              :key="`home-pl-fold-${card.key}`"
+              type="button"
+              class="home-list-item flex w-full min-w-0 cursor-pointer items-center text-left"
+              @click="onPlaylistCard(card)"
+            >
+              <div class="home-list-cover ak-clip-tr relative shrink-0 overflow-hidden" :style="{ backgroundColor: card.color ?? 'var(--accent)' }">
+                <PlaylistCover v-if="card.playlist" :playlist="card.playlist" :icon-size="18" class="h-full w-full" />
+                <span v-else class="home-list-initial absolute inset-0 grid place-items-center font-black text-white/90">{{ card.initial ?? card.title.charAt(0) }}</span>
+              </div>
+              <div class="home-list-caption min-w-0 flex-1">
+                <p class="home-card-title truncate font-medium">{{ card.title }}</p>
+                <p class="home-card-artist home-mt-caption truncate text-muted">{{ card.subtitle }}</p>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <!-- Rail (default): the same small card as the queue rail. -->
+        <div v-else-if="homePlaylistCards.length" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railCardH}px` }">
           <button
             v-for="card in homePlaylistCards"
             :key="`home-pl-${card.key}`"
             type="button"
-            class="home-rail-card flex min-w-0 cursor-pointer flex-col text-left"
+            class="home-rail-card flex shrink-0 cursor-pointer flex-col"
+            :style="{ width: `${railCardW}px` }"
             @click="onPlaylistCard(card)"
           >
-            <div class="home-card-cover ak-clip-tr relative aspect-square w-full overflow-hidden" :style="{ backgroundColor: card.color ?? 'var(--accent)' }">
-              <PlaylistCover v-if="card.playlist" :playlist="card.playlist" :icon-size="22" class="h-full w-full" />
-              <span v-else class="home-card-initial absolute inset-0 grid place-items-center font-black text-white/90">{{ card.initial ?? card.title.charAt(0) }}</span>
+            <div class="flex justify-start">
+              <div class="home-card-cover ak-clip-tr relative aspect-square overflow-hidden" :style="{ height: `${railCover}px`, backgroundColor: card.color ?? 'var(--accent)' }">
+                <PlaylistCover v-if="card.playlist" :playlist="card.playlist" :icon-size="22" class="h-full w-full" />
+                <span v-else class="home-card-initial absolute inset-0 grid place-items-center font-black text-white/90">{{ card.initial ?? card.title.charAt(0) }}</span>
+              </div>
             </div>
             <div class="home-mt-card w-full min-w-0">
               <p class="home-card-title truncate font-medium">{{ card.title }}</p>
               <p class="home-card-artist truncate text-muted">{{ card.subtitle }}</p>
             </div>
           </button>
-          <div v-if="!homePlaylistCards.length" class="flex min-w-0 flex-col">
-            <div class="home-card-cover ak-clip-tr relative aspect-square w-full overflow-hidden border border-line bg-surface">
+        </div>
+
+        <!-- Empty band: one placeholder cover, the name is a kaomoji. -->
+        <div v-else class="home-pb-rail flex" :style="{ height: `${railCardH}px` }">
+          <div class="home-rail-card flex shrink-0 flex-col" :style="{ width: `${railCardW}px` }">
+            <div class="home-card-cover ak-clip-tr relative aspect-square overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
               <span class="home-card-initial absolute inset-0 grid place-items-center font-black text-dim">♪</span>
             </div>
             <div class="home-mt-card w-full min-w-0">
