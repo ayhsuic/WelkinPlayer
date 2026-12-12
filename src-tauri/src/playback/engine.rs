@@ -956,16 +956,7 @@ impl Shared {
         self.transport.load(Ordering::Relaxed) != Transport::Playing as u8
     }
 
-    /// Authoritative "is audio currently sounding" used by the desktop-lyric tick
-    /// driver: loaded, not paused, and not past the end.
-    pub fn is_playing(&self) -> bool {
-        let transport = self.transport.load(Ordering::Relaxed);
-        transport == Transport::Playing as u8 && !self.has_ended()
-    }
-
-    /// Current playhead in milliseconds. Public so other subsystems (the desktop
-    /// lyric tick driver) can read the engine's authoritative position without
-    /// going through the webview.
+    /// Current playhead in milliseconds, read without going through the webview.
     pub fn position_ms(&self) -> f64 {
         // While a seek is being applied, report where the user asked to go rather
         // than the decoder's not-yet-updated playhead.
@@ -977,13 +968,6 @@ impl Shared {
             return target * 1000.0;
         }
         self.position_secs() * 1000.0
-    }
-
-    /// Source playback rate (the user's speed setting). Consumers that
-    /// extrapolate the playhead between engine snapshots use this so the
-    /// displayed position advances at the same rate as the audio.
-    pub fn playback_rate(&self) -> f64 {
-        self.tempo() as f64
     }
 
     /// Live output stream rate, for the quality UI.

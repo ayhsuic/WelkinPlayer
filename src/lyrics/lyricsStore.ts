@@ -185,9 +185,9 @@ export const useLyricsStore = defineStore("lyrics", () => {
    */
   async function loadForTrack(track: LyricTrackInfo | undefined, force = false) {
     const key = trackKey(track ?? undefined);
-    // Several places can ask for the same track (the player views and the
-    // floating-lyrics layer); once it is loaded or in flight, skip. Explicit
-    // refreshes pass `force` to bypass this.
+    // Several views can ask for the same track (player, lyrics editor, track
+    // info); once it is loaded or in flight, skip. Explicit refreshes pass
+    // `force` to bypass this.
     if (
       !force &&
       key &&

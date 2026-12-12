@@ -20,50 +20,6 @@ mod playback;
 
 use tauri::Manager;
 
-/// Extra browser arguments for the WebView2 runtime.
-///
-/// Disables Chromium's own system media controls so only the `souvlaki` session
-/// remains. The background flags keep timers, rendering and audio alive when the
-/// main window is hidden to the tray, so playback and the desktop-lyrics overlay
-/// (which is driven by ticks from the main window and animates on its own rAF)
-/// do not freeze. WebView2 requires every window sharing a data directory to use
-/// identical options, so the main window's `additionalBrowserArgs` in
-/// `tauri.conf.json` MUST stay byte-for-byte identical to this value. Linux/Cef
-/// receives the equivalent switches in [`cef_runtime`] instead.
-#[cfg(all(desktop, not(target_os = "linux")))]
-pub(crate) const WEBVIEW_BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,HardwareMediaKeyHandling --autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-renderer-backgrounding";
-
-/// Chromium switches for the Linux CEF runtime.
-///
-/// CEF ignores wry's `additionalBrowserArgs`, so the WebView2 flags above that
-/// matter on Linux are repeated here: keep timers, rendering and audio running
-/// while the window is hidden to the tray, allow autoplay without a user
-/// gesture, and leave hardware media keys to `souvlaki`. `--no-first-run`
-/// skips Chromium's first-run EULA, without which a fresh profile exits with
-/// result code 28 on Linux.
-#[cfg(target_os = "linux")]
-fn cef_runtime() -> tauri_runtime_cef::Cef {
-    tauri_runtime_cef::Cef::default()
-        .command_line_arg("no-first-run", None::<String>)
-        .command_line_args([
-            ("autoplay-policy", Some("no-user-gesture-required")),
-            ("disable-background-timer-throttling", None::<&str>),
-            ("disable-backgrounding-occluded-windows", None::<&str>),
-            ("disable-renderer-backgrounding", None::<&str>),
-        ])
-        .disable_features(["HardwareMediaKeyHandling"])
-        // The desktop-lyric overlay is an off-screen browser: CEF paints it into
-        // a buffer we composite into a transparent GTK window instead of into a
-        // native view. CEF only creates windowless browsers when this
-        // process-wide setting is on, and advises against setting it when
-        // nothing renders off-screen, so it is always on here because the
-        // overlay may open at any time.
-        .with_settings(|settings| settings.windowless_rendering_enabled = 1)
-        // Native input and redraws for that overlay: an off-screen browser has
-        // no view of its own, so nothing else delivers them.
-        .on_window_event(crate::platform::linux::desktop_lyric::on_window_event)
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     core::logging::init();
@@ -75,22 +31,15 @@ pub fn run() {
     #[cfg(target_os = "android")]
     commands::webdav::set_keychain_init_error(platform::android::initialize_keychain());
 
-    // Tauri 3 selects the webview runtime at startup. Linux ships Chromium via
-    // CEF (so it never links WebKitGTK); every other target keeps the system
+    // Tauri 3 selects the webview runtime at startup; Android uses the system
     // webview through wry.
-    let builder = tauri::Builder::default();
-    #[cfg(target_os = "linux")]
-    let builder = builder.runtime(cef_runtime());
-    #[cfg(not(target_os = "linux"))]
-    let builder = builder.runtime(tauri_runtime_wry::Wry::default());
+    let builder = tauri::Builder::default().runtime(tauri_runtime_wry::Wry::default());
 
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::new().build())
-        .manage(commands::desktop_lyric::DesktopLyricCache::default())
         .manage(platform::media_control::MediaControlState::default())
-        .manage(platform::tray::CloseToTray::default())
         .setup(|app| {
             #[cfg(any(desktop, target_os = "android"))]
             {
@@ -161,52 +110,8 @@ pub fn run() {
                     // Rust timer (the webview cannot be relied on to poll).
                     #[cfg(any(desktop, target_os = "android"))]
                     playback::context::start_media_control_poller(app.handle().clone());
-
-                    // The desktop-lyric tick driver runs from Rust (not the
-                    // main webview) so the floating layer keeps advancing even
-                    // after the main webview is hidden, backgrounded, or dead.
-                    commands::desktop_lyric::start_ticker(app.handle().clone());
                 }
                 Err(error) => log::error!("failed to initialize streaming caches: {error}"),
-            }
-            // Desktop window lifecycle: a close either quits (taking the
-            // floating lyrics down with it) or, when "minimise to tray" is on,
-            // just hides the main window so playback continues in the tray.
-            #[cfg(desktop)]
-            {
-                // System tray: left click restores the window; right click
-                // opens the 打开 / 退出 menu.
-                if let Err(error) = platform::tray::init(app) {
-                    log::warn!("failed to create tray icon: {error}");
-                }
-
-                if let Some(main) = app.get_webview_window("main") {
-                    let handle = app.handle().clone();
-                    let window = main.clone();
-                    main.on_window_event(move |event| {
-                        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                            // "Minimise to tray": hide the main window and keep
-                            // the process alive so audio and the floating lyrics
-                            // keep running in the background.
-                            let close_to_tray = handle
-                                .try_state::<platform::tray::CloseToTray>()
-                                .map(|state| state.get())
-                                .unwrap_or(false);
-                            if close_to_tray {
-                                api.prevent_close();
-                                let _ = window.hide();
-                                return;
-                            }
-                            if let Some(overlay) = handle.get_webview_window("desktop-lyrics") {
-                                let _ = overlay.close();
-                            }
-                            handle.exit(0);
-                        }
-                    });
-                }
-                // OS transport controls need the main window (Windows SMTC uses
-                // its HWND) and must be created on the main thread.
-                platform::media_control::init(app.handle());
             }
             Ok(())
         })
@@ -234,10 +139,6 @@ pub fn run() {
             commands::update::check_update,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             commands::update::install_update,
-            // Linux opens the GitHub Release page instead of auto-installing, so
-            // it only needs the check command (no installer).
-            #[cfg(target_os = "linux")]
-            commands::update::check_update,
             #[cfg(target_os = "android")]
             commands::update::check_update,
             commands::license::activate_pro,
@@ -360,15 +261,6 @@ pub fn run() {
             playback::commands_context::playback_set_transition_plans,
             #[cfg(any(desktop, target_os = "android"))]
             playback::commands_context::playback_clear_transition_plans,
-            commands::desktop_lyric::desktop_lyric_open,
-            commands::desktop_lyric::desktop_lyric_close,
-            commands::desktop_lyric::desktop_lyric_load,
-            commands::desktop_lyric::desktop_lyric_tick,
-            commands::desktop_lyric::desktop_lyric_set_settings,
-            commands::desktop_lyric::desktop_lyric_status,
-            commands::desktop_lyric::desktop_lyric_take_control,
-            commands::desktop_lyric::desktop_lyric_request_permission,
-            commands::desktop_lyric::desktop_lyric_set_visible,
             platform::media_control::media_control_update,
             platform::media_control::media_control_position,
             platform::media_control::media_control_clear,
@@ -382,8 +274,7 @@ pub fn run() {
             #[cfg(any(desktop, target_os = "android"))]
             commands::smart_transition::smart_transition_delete,
             #[cfg(any(desktop, target_os = "android"))]
-            commands::smart_transition::smart_transition_cancel,
-            platform::tray::set_close_to_tray
+            commands::smart_transition::smart_transition_cancel
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
