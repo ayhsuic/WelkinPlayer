@@ -6,17 +6,17 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
 import { useI18n } from "vue-i18n";
-import { describeError, invoke } from "./api";
+import { describeError, invoke } from "./core/api";
 import { listen } from "@tauri-apps/api/event";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { initAudio, resumeAt } from "./lib/audio";
-import { accents, mainNavTabs, type MainTab } from "./lib/app";
-import type { Accent, Theme, View } from "./lib/app";
-import { albumKey, primaryArtist } from "./lib/grouping";
-import { trackKey, type SourceKind } from "./lib/sources";
-import { flushReadings, loadReadings } from "./lib/readings";
-import { useLibrary } from "./composables/useLibrary";
-import { startMediaControl, stopMediaControl } from "./lib/mediaControl";
+import { initAudio, resumeAt } from "./playback/audio";
+import { accents, mainNavTabs, type MainTab } from "./core/app";
+import type { Accent, Theme, View } from "./core/app";
+import { albumKey, primaryArtist } from "./library/grouping";
+import { trackKey, type SourceKind } from "./sources/sources";
+import { flushReadings, loadReadings } from "./lyrics/readings";
+import { useLibrary } from "./library/useLibrary";
+import { startMediaControl, stopMediaControl } from "./playback/mediaControl";
 
 /** OS media controls are best-effort; a failure must not break app boot. */
 function bootMediaControl() {
@@ -26,37 +26,37 @@ function bootMediaControl() {
     console.warn("[welkin] media controls failed to start", error);
   }
 }
-import { pushToast } from "./lib/toast";
-import { usePlayerStore } from "./stores/player";
-import type { Track, PlaybackSnapshot } from "./stores/player";
-import { useSourcesStore } from "./stores/sources";
-import { useProfileStore, tracksForPaths } from "./stores/profile";
-import { useSmartTransitionStore } from "./stores/smartTransition";
-import { usePlaybackStore } from "./stores/playback";
-import { useLyricsStore } from "./stores/lyrics";
-import { useMetadataStore } from "./stores/metadata";
-import { useNetworkStore } from "./stores/network";
-import { useCacheStore } from "./stores/cache";
-import PlayerBar from "./components/PlayerBar.vue";
-import PlayerNavBar from "./components/PlayerNavBar.vue";
-import MobileNavSheet from "./components/MobileNavSheet.vue";
-import MainPager from "./components/MainPager.vue";
-import WallView from "./components/wall/WallView.vue";
-import AudioQualityModal from "./components/AudioQualityModal.vue";
-import MeteredPlaybackModal from "./components/MeteredPlaybackModal.vue";
-import ToastStack from "./components/ToastStack.vue";
-import LibraryView from "./views/LibraryView.vue";
-import PlayerView from "./views/PlayerView.vue";
-import SettingsView from "./views/SettingsView.vue";
-import DownloadingView from "./views/DownloadingView.vue";
-import DownloadedView from "./views/DownloadedView.vue";
-import SourcesView from "./views/SourcesView.vue";
-import SourceBrowserView from "./views/SourceBrowserView.vue";
-import PlaylistEditorView from "./views/PlaylistEditorView.vue";
-import LyricsEditorView from "./views/LyricsEditorView.vue";
-import TrackEditorView from "./views/TrackEditorView.vue";
-import TrackInfoView from "./views/TrackInfoView.vue";
-import SourceConfigView from "./views/SourceConfigView.vue";
+import { pushToast } from "./core/toast";
+import { usePlayerStore } from "./playback/playerStore";
+import type { Track, PlaybackSnapshot } from "./playback/playerStore";
+import { useSourcesStore } from "./sources/sourcesStore";
+import { useProfileStore, tracksForPaths } from "./core/profileStore";
+import { useSmartTransitionStore } from "./playback/smartTransitionStore";
+import { usePlaybackStore } from "./playback/playbackStore";
+import { useLyricsStore } from "./lyrics/lyricsStore";
+import { useMetadataStore } from "./library/metadataStore";
+import { useNetworkStore } from "./core/networkStore";
+import { useCacheStore } from "./download/cacheStore";
+import PlayerBar from "./playback/PlayerBar.vue";
+import PlayerNavBar from "./playback/PlayerNavBar.vue";
+import MobileNavSheet from "./core/MobileNavSheet.vue";
+import MainPager from "./core/MainPager.vue";
+import WallView from "./library/WallView.vue";
+import AudioQualityModal from "./playback/AudioQualityModal.vue";
+import MeteredPlaybackModal from "./playback/MeteredPlaybackModal.vue";
+import ToastStack from "./core/ToastStack.vue";
+import LibraryView from "./library/LibraryView.vue";
+import PlayerView from "./playback/PlayerView.vue";
+import SettingsView from "./settings/SettingsView.vue";
+import DownloadingView from "./download/DownloadingView.vue";
+import DownloadedView from "./download/DownloadedView.vue";
+import SourcesView from "./sources/SourcesView.vue";
+import SourceBrowserView from "./sources/SourceBrowserView.vue";
+import PlaylistEditorView from "./library/PlaylistEditorView.vue";
+import LyricsEditorView from "./lyrics/LyricsEditorView.vue";
+import TrackEditorView from "./library/TrackEditorView.vue";
+import TrackInfoView from "./library/TrackInfoView.vue";
+import SourceConfigView from "./sources/SourceConfigView.vue";
 
 /** Hash routes the app can restore on boot; must be initialised before `view` calls `getViewFromHash`. */
 const VIEW_ROUTES: ReadonlySet<string> = new Set(["wall", "settings", "player", "tracks", "search", "favorites", "artists", "albums", "years", "genres", "sources", "folders", "webdav", "source-config", "source-browser", "playlists", "playlist-new", "lyrics-edit", "track-edit", "track-info", "downloading", "downloaded"]);

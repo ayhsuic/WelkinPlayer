@@ -1,7 +1,7 @@
 ---
 name: home-scale-model
 description: Welkin 首页（含底栏）高度优先预算模型的尺寸规范。新增首页/底栏元素、调整档位或排查横屏抽屉尺寸异常时遵循；封面墙、全屏播放页/歌词、墙面侧进度条不在本规范范围。
-scope: src/App.vue, src/style.css, src/components/MobileTabBar.vue, src/views/LibraryView.vue
+scope: src/App.vue, src/style.css, src/core/MobileNavSheet.vue, src/library/LibraryView.vue
 ---
 
 # 首页高度优先预算模型

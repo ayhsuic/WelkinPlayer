@@ -38,7 +38,7 @@ export default defineConfig(() => ({
     },
     fs: {
       // Covers are served through Vite's /@fs route in dev (see
-      // `localFileUrl` in src/lib/remote.ts). The cache directory lives under
+      // `localFileUrl` in src/sources/remote.ts). The cache directory lives under
       // the home directory by default, but users may point it anywhere.
       allow: [process.cwd(), homedir(), tmpdir()],
     },

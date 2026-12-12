@@ -1,7 +1,7 @@
 ---
 name: page-standards
 description: 以定稿首页为基准的后续页面统一规范。新增或改造二级页面（乐库列表、搜索、源浏览、收藏/歌单、设置、编辑页等）时遵循；首页专属尺寸明细见 home-scale-model.md。
-scope: src/views/*, src/components/*, src/style.css
+scope: src/library/*, src/playback/*, src/lyrics/*, src/sources/*, src/download/*, src/settings/*, src/core/*, src/style.css
 ---
 
 # 后续页面标准规范（以首页为基准）
@@ -83,7 +83,7 @@ scope: src/views/*, src/components/*, src/style.css
 
 ## 5. 复用组件优先
 
-页面内容优先复用 `src/components/` 现有组件，保持行高、列网格、封面比例、菜单行为与首页一致。
+页面内容优先复用所在域目录下的现有组件（`src/library/*.vue` 等），保持行高、列网格、封面比例、菜单行为与首页一致。
 
 | 组件 | 用途 | 接线要点 |
 |---|---|---|
