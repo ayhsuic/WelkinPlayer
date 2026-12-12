@@ -644,7 +644,9 @@ listen<PlaybackSnapshot>("playback:changed", (event) => {
       </main>
     </div>
     <PlayerBar v-if="!isLandscape && player.currentTrack" class="hidden md:block" @open="openPlayer" @open-artist="openArtist" @open-album="openAlbum" />
-    <PlayerNavBar v-if="!isLandscape && (view === 'player' || baseView === 'wall' || !sheetOpen)" @sheet="openSheet" />
+    <!-- Settings is a page of its own: the transport strip would just sit on top
+         of the bottom padding and read as a stray progress bar. -->
+    <PlayerNavBar v-if="!isLandscape && view !== 'settings' && baseView !== 'settings' && (view === 'player' || baseView === 'wall' || !sheetOpen)" @sheet="openSheet" />
     <MobileNavSheet v-if="!isLandscape" v-model:open="sheetOpen" :active-tab="navTab" @select="onTabSelect" @close="closeSheet">
       <!-- Drill-down pages inside the drawer. -->
       <template v-if="drawerSubView">
