@@ -216,19 +216,16 @@ function openDetail(entityKind: EntityKind, key: string) {
   next.push({ kind: "entity", entityKind, key });
   frames.value = next;
   draft.value = "";
-  // The tapped card becomes the first entry of slot A instead of leaving the
-  // rail at its old offset (the page counter used to fight that positioning).
+  // Slot A narrows to the tapped item (see slotACards): it becomes the only
+  // entry, i.e. a filtered result rather than the whole wall at a new offset.
   if (entityKind === "playlist" || entityKind === "album") revealSlotA(entityKind, key);
 }
 
-/** Put the tapped playlist/album card at the head of slot A. */
-function revealSlotA(entityKind: "playlist" | "album", key: string) {
+/** Point slot A at the tapped playlist/album; slotACards keeps only that item. */
+function revealSlotA(entityKind: "playlist" | "album", _key: string) {
   segA.value = entityKind === "album" ? "albums" : "playlists";
   void nextTick(() => {
-    const host = slotAHost.value;
-    const index = slotACards.value.findIndex((card) => card.key === key);
-    if (!host || index <= 0) return;
-    host.scrollLeft = index * recSlotW.value;
+    if (slotAHost.value) slotAHost.value.scrollLeft = 0;
   });
 }
 function popFrame() {
@@ -460,9 +457,18 @@ const contextTracks = computed<Track[]>(() => {
 /** Slot A: the top-level chooser (playlist/album wall) stays live for every
  *  framed condition. A pushed frame only narrows the shared pool; it never
  *  replaces this wall with a read-only hero card. */
-const slotACards = computed<ShellCard[]>(() =>
-  segA.value === "playlists" ? playlistCards.value : cardsFrom(contextTracks.value, "albums"),
-);
+const slotACards = computed<ShellCard[]>(() => {
+  const base = segA.value === "playlists" ? playlistCards.value : cardsFrom(contextTracks.value, "albums");
+  // Under a playlist/album detail page slot A is a filtered result: only the
+  // opened item survives, so the tapped card is the first and only entry.
+  const top = frames.value[frames.value.length - 1];
+  const wanted = segA.value === "playlists" ? "playlist" : "album";
+  if (top && top.kind === "entity" && top.entityKind === wanted) {
+    const hit = base.filter((card) => card.key === top.key);
+    if (hit.length) return hit;
+  }
+  return base;
+});
 /** Slot B: artists ↔ years, filtered by the current matched pool. */
 const slotBCards = computed<ShellCard[]>(() =>
   segB.value === "artists" ? cardsFrom(contextTracks.value, "artists") : cardsFrom(contextTracks.value, "years"),
