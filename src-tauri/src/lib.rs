@@ -4,7 +4,6 @@
 mod commands;
 mod core;
 mod data;
-mod lyrics;
 mod platform;
 mod streaming;
 
@@ -265,17 +264,6 @@ pub fn run() {
             commands::media::read_track_lyrics,
             commands::media::get_cached_lyrics,
             core::compat::lyric_http_get,
-            commands::lyrics::lyric_search_netease,
-            commands::lyrics::lyric_search_netease_all,
-            commands::lyrics::lyric_search_qq,
-            commands::lyrics::lyric_search_qq_all,
-            commands::lyrics::lyric_search_amll,
-            commands::lyrics::lyric_qq_numeric_id,
-            commands::lyrics::lyric_fetch_netease,
-            commands::lyrics::lyric_fetch_qq,
-            commands::lyrics::lyric_fetch_amll,
-            commands::lyrics::lyric_fetch_amll_file,
-            commands::lyrics::lyric_tag,
             commands::lyrics::lyric_sidecar_path,
             commands::lyrics::save_track_lyrics,
             commands::media::get_cached_metadata,

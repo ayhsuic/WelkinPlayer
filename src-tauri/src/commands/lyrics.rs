@@ -1,99 +1,19 @@
 // Copyright 2026 Atemukesu
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! Lyric provider commands and persistence.
+//! Lyric persistence.
 //!
-//! Provider integration (search, matching, encrypted QRC decoding, TTML
-//! serialization) lives in [`crate::lyrics`]. This module exposes it over Tauri
-//! and keeps the cache/WebDAV sidecar write.
+//! Provider search, matching, QRC decoding and TTML serialization all live in
+//! the frontend (`src/lyrics`); the webview only needs the cross-origin HTTP
+//! proxy in [`crate::core::compat`]. This module keeps the two things the
+//! webview cannot do itself: deriving the `.lrc` sidecar path and writing the
+//! lyric back to the source.
 
 use tauri::AppHandle;
 
 use super::media::{asset_hash, lyric_path, resolve_cache_dir, write_lyric};
 use crate::core::error::AppError;
 use crate::data::backend::backend_for;
-use crate::lyrics::{
-    self, AmllMatch, LyricFetchResult, LyricIds, LyricMatch, LyricQuery,
-};
-
-/// Search NetEase and return the best matching song.
-#[tauri::command]
-pub async fn lyric_search_netease(query: LyricQuery) -> Result<Option<LyricMatch>, AppError> {
-    lyrics::search_netease(&query).await
-}
-
-/// Search NetEase and return every hit, for the interactive search box.
-#[tauri::command]
-pub async fn lyric_search_netease_all(query: LyricQuery) -> Result<Vec<LyricMatch>, AppError> {
-    lyrics::search_netease_all(&query).await
-}
-
-/// Search QQ Music and return the best matching song.
-#[tauri::command]
-pub async fn lyric_search_qq(query: LyricQuery) -> Result<Option<LyricMatch>, AppError> {
-    lyrics::search_qq(&query).await
-}
-
-/// Search QQ Music and return every hit, for the interactive search box.
-#[tauri::command]
-pub async fn lyric_search_qq_all(query: LyricQuery) -> Result<Vec<LyricMatch>, AppError> {
-    lyrics::search_qq_all(&query).await
-}
-
-/// Search the AMLL database by free text.
-#[tauri::command]
-pub async fn lyric_search_amll(query: String) -> Result<Vec<AmllMatch>, AppError> {
-    lyrics::search_amll(&query).await
-}
-
-/// Fetch one AMLL entry by its database filename.
-#[tauri::command]
-pub async fn lyric_fetch_amll_file(filename: String) -> Result<Option<String>, AppError> {
-    lyrics::lyric_from_amll_file(&filename).await
-}
-
-/// Resolve a QQ song MID to its numeric song id (needed for word-by-word QRC).
-#[tauri::command]
-pub async fn lyric_qq_numeric_id(mid: String) -> Result<Option<String>, AppError> {
-    lyrics::resolve_qq_numeric_id(&mid).await
-}
-
-/// Fetch NetEase line-level lyrics (with translation when available).
-#[tauri::command]
-pub async fn lyric_fetch_netease(id: String) -> Result<Option<String>, AppError> {
-    lyrics::lyric_from_netease(&id).await
-}
-
-/// Fetch QQ lyrics, preferring word-by-word QRC over line-level LRC.
-#[tauri::command]
-pub async fn lyric_fetch_qq(ids: LyricIds) -> Result<Option<LyricFetchResult>, AppError> {
-    lyrics::lyric_from_qq_best(&ids).await
-}
-
-/// Fetch AMLL word-by-word TTML by platform id, falling back to a name search.
-#[tauri::command]
-pub async fn lyric_fetch_amll(
-    ids: LyricIds,
-    query: LyricQuery,
-) -> Result<Option<LyricFetchResult>, AppError> {
-    lyrics::lyric_from_amll(&ids, &query).await
-}
-
-/// Stamp a fetched lyric with its origin (and normalise full-width digits).
-#[tauri::command]
-pub fn lyric_tag(
-    content: String,
-    source: String,
-    source_id: Option<String>,
-    fetched: Option<String>,
-) -> String {
-    lyrics::tag_lyric(
-        &content,
-        &source,
-        source_id.as_deref(),
-        fetched.as_deref(),
-    )
-}
 
 /// The same-named `.lrc` sidecar path for an audio path, mirroring the Rust
 /// reader/writer so the editor never re-derives the rule itself.
