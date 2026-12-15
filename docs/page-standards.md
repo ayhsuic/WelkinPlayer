@@ -162,6 +162,8 @@ scope: src/library/*, src/playback/*, src/lyrics/*, src/sources/*, src/download/
 
 条带几何统一走 `src/core/railBudget.ts`：大头像 `useRecRail().cardW`，小封面 `useRailBudget().cover`，条带高度 `cardH = 封面 + 文字槽 + 条带底部内距`。页面不再各自推导尺寸，条带在有无内容时高度一致，空条带留一张同尺寸占位封面 + 颜文字。
 
+实测口径（432×960、`--ch=960`）：一层条带 240、一层卡片 240×240；二三层条带各 144、卡片 80×132.5（卡片由宿主拉伸得到，不在卡片上写高度，也不加 `overflow-hidden`，否则第二行文字会被裁掉半截）。标题行距：一层 `home-mb-title home-mt-card`（9.6），二三层 `home-mb-title home-mt-section`（13.44），字号统一 `home-section-title` 21.6。
+
 ## 10. 现状待收口
 
 现有部分二级页面仍保留 Tailwind 固定 px（页头方标、标题字号、列表行高等）。新页面按本规范走预算口径，不要复制这些固定值；旧页面随后续改造逐步收口，不在新页面里回退到写死像素。
