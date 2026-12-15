@@ -362,7 +362,7 @@ const options = computed<Tile[]>(() => {
       return [
         {
           key: "profile.nickname",
-          label: profile.profile.nickname.trim() || t("settings.profile.nicknamePlaceholder"),
+          label: profile.profile.nickname.trim() || t("settings.profile.nickname"),
           value: "",
           icon: User,
           selected: expanded.value === "nickname",
