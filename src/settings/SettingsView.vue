@@ -363,7 +363,7 @@ const options = computed<Tile[]>(() => {
         {
           key: "profile.nickname",
           label: profile.profile.nickname.trim() || t("settings.profile.nicknamePlaceholder"),
-          value: t("settings.profile.nickname"),
+          value: "",
           icon: User,
           selected: expanded.value === "nickname",
           run: () => { expanded.value = expanded.value === "nickname" ? null : "nickname"; },
@@ -771,7 +771,7 @@ onBeforeUnmount(() => {
       <!-- Level 1: one large cover for the page itself. Tapping it drops the
            open group and returns to the group rail. -->
       <section>
-        <div class="home-mb-title home-mt-section flex items-center justify-between">
+        <div class="home-mb-title home-mt-card flex items-center justify-between">
           <p class="home-section-title truncate font-bold tracking-tight">{{ t("settings.title") }}</p>
         </div>
         <div class="home-pb-rail flex" :style="{ height: `${heroEdge}px` }">
@@ -807,7 +807,7 @@ onBeforeUnmount(() => {
             :key="group.id"
             :data-group="group.id"
             type="button"
-            class="home-rail-card flex shrink-0 flex-col overflow-hidden text-left"
+            class="home-rail-card flex shrink-0 flex-col text-left"
             :style="{ width: `${railCover}px` }"
             @click="openGroup(group.id)"
           >
@@ -845,7 +845,7 @@ onBeforeUnmount(() => {
             :key="tile.key"
             :data-setting="tile.key"
             type="button"
-            class="home-rail-card flex shrink-0 flex-col overflow-hidden text-left"
+            class="home-rail-card flex shrink-0 flex-col text-left"
             :class="{ 'is-flash': flashId === tile.key }"
             :style="{ width: `${railCover}px` }"
             @click="tile.run()"
