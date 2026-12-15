@@ -13,6 +13,7 @@ import { coverPending, initial } from "../core/format";
 import { trackKey } from "../sources/sources";
 import type { View, MainTab } from "../core/app";
 import { useCollapsibleHeader } from "../core/useCollapsibleHeader";
+import { useRailBudget, useRecRail } from "../core/railBudget";
 import TrackContextMenu from "./TrackContextMenu.vue";
 import PlaylistCover from "./PlaylistCover.vue";
 
@@ -529,56 +530,25 @@ const { scroller } = useCollapsibleHeader(rootEl);
 /* --- Daily recommendation: horizontal virtualized open rail. --- */
 const recOpenHost = ref<HTMLElement | null>(null);
 const slotAHost = ref<HTMLElement | null>(null);
-const recCh = ref(0);
-const recCw = ref(0);
 let recResizeObs: ResizeObserver | undefined;
 const recIndexes = computed(() => recommended.value.map((_, i) => i));
 // Big card edge follows the recommend-card height cap (ch×0.25); the slot
 // reserves the rail gap inside the item so the virtualizer measures it correctly.
-const recCardW = computed(() => Math.round((recCh.value || window.innerHeight) * 0.25));
-const recGap = computed(() => Math.min(Math.round((recCw.value || 312) * 0.044), Math.round((recCh.value || 840) * 0.02)));
-const recSlotW = computed(() => recCardW.value + recGap.value);
+const { cardW: recCardW, slotW: recSlotW, measure: measureRecRail } = useRecRail();
 function recTrackAt(index: number): Track | undefined {
   return recommended.value[index];
-}
-function measureRecRail(host: HTMLElement | null = recOpenHost.value) {
-  if (!host) return;
-  const ch = parseFloat(getComputedStyle(host).getPropertyValue("--ch"));
-  const cw = parseFloat(getComputedStyle(host).getPropertyValue("--cw"));
-  if (!Number.isNaN(ch)) recCh.value = ch;
-  if (!Number.isNaN(cw)) recCw.value = cw;
 }
 
 /* --- Rail small cards (home playlists / play queue): horizontal virtualized. --- */
 const queueRailHost = ref<HTMLElement | null>(null);
 const slotBHost = ref<HTMLElement | null>(null);
 const slotCGenreHost = ref<HTMLElement | null>(null);
-const railCh = ref(0);
-const railCw = ref(0);
 let railResizeObs: ResizeObserver | undefined;
-const railGap = computed(() => Math.min(Math.round((railCw.value || 312) * 0.044), Math.round((railCh.value || 840) * 0.02)));
-// Vertical card: square cover on top (edge matches the folded-list row cover,
-// one third of the recommend-card height), caption slot full-width below.
-const railCover = computed(() => Math.round(Math.min((railCh.value || window.innerHeight) * 0.25 / 3, (railCw.value || 312) * 0.3)));
-const railCardW = computed(() => railCover.value);
-const railTextSlot = computed(() => {
-  const ch = railCh.value || window.innerHeight;
-  const cw = railCw.value || window.innerWidth;
-  const titleFs = Math.min(cw * 0.036, ch * 0.026);
-  const artistFs = Math.min(cw * 0.03, ch * 0.022);
-  return Math.round(titleFs * 1.5 + ch * 0.01 + artistFs * 1.5);
-});
-const railSlotW = computed(() => railCardW.value + railGap.value);
-// Fixed host height so the horizontal virtualizer's 100%-height root does not
-// collapse the cross-axis; card height = square cover + caption slot.
-const railCardH = computed(() => railCardW.value + railTextSlot.value);
-function measureRailBudget(host: HTMLElement | null) {
-  if (!host) return;
-  const ch = parseFloat(getComputedStyle(host).getPropertyValue("--ch"));
-  const cw = parseFloat(getComputedStyle(host).getPropertyValue("--cw"));
-  if (!Number.isNaN(ch)) railCh.value = ch;
-  if (!Number.isNaN(cw)) railCw.value = cw;
-}
+// Vertical rail card: square cover on top, caption slot below. The same budget
+// drives the settings page, so both pages keep identical band heights.
+const {
+  cover: railCover, cardW: railCardW, slotW: railSlotW, cardH: railCardH, measure: measureRailBudget,
+} = useRailBudget();
 
 /* --- Shared cover grid (index slot C): row-based vertical virtualization over
    the shared scroller. --- */

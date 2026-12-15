@@ -5,7 +5,8 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Check, ChevronLeft, ChevronRight, Home, Moon, Search, Sun, Trash2, User } from "@lucide/vue";
+import type { Component } from "vue";
+import { Check, ChevronLeft, ChevronRight, HardDrive, Home, Languages, Palette, Search, SlidersHorizontal, Trash2, User } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { invoke } from "../core/api";
 import { formatBytes } from "../core/format";
@@ -13,8 +14,8 @@ import { pushToast } from "../core/toast";
 import { accents } from "../core/app";
 import type { Accent, MainTab, Theme } from "../core/app";
 import { localeOptions } from "../core/i18n";
-import { SETTINGS_CATEGORIES, SETTINGS_INDEX, findGroup } from "./settingsSchema";
-import type { CategoryId, SettingEntry } from "./settingsSchema";
+import { GROUP_OPTIONS, SETTINGS_GROUPS, SETTINGS_INDEX, THEME_FACES, findGroup } from "./settingsSchema";
+import type { GroupId, SettingEntry } from "./settingsSchema";
 import { useProfileStore } from "../core/profileStore";
 import { useSourcesStore } from "../sources/sourcesStore";
 import { useCacheStore } from "../download/cacheStore";
@@ -22,6 +23,7 @@ import { useLyricsStore } from "../lyrics/lyricsStore";
 import { useSystemFonts } from "../core/fonts";
 import type { LyricProvider } from "../core/preferences";
 import { registerBackHandler } from "../core/backStack";
+import { useRailBudget, useRecRail } from "../core/railBudget";
 import SettingsRow from "./SettingsRow.vue";
 import SourcesSettings from "../sources/SourcesSettings.vue";
 import LyricProviderOrder from "../lyrics/LyricProviderOrder.vue";
@@ -29,11 +31,16 @@ import LyricDisplayControls from "../lyrics/LyricDisplayControls.vue";
 import pkg from "../../package.json";
 
 /**
- * Settings shell: three stacked levels driven by `settingsSchema` — categories
- * (the four former tabs) on the big cover rail, their groups on the small card
- * rail below, and the group's rows last. Tapping a level pushes a frame, the
- * breadcrumb inside the search bar grows with it, and a back chevron / right
- * swipe pops one frame: the same trail the library index uses.
+ * Settings shell: three stacked levels, each the same shape as a home band —
+ * text title on top, a rail of covers underneath.
+ *
+ *   1. `设置`   one large cover (the page itself)
+ *   2. `子集`   one small square cover per group
+ *   3. `子集`   the open group's options, one square cover each
+ *
+ * A cover that needs text input (nickname, cache directory, pre-buffer seconds)
+ * or a deep editor (sources, lyric providers, lyric display) opens a single
+ * block below its rail; everything else is settled by the tap itself.
  */
 const theme = defineModel<Theme>("theme", { required: true });
 const accent = defineModel<Accent>("accent", { required: true });
@@ -45,86 +52,63 @@ const cache = useCacheStore();
 const lyrics = useLyricsStore();
 const { allFonts } = useSystemFonts();
 
-/** Public release codename (e.g. Lyra); shown in the About row instead of the numeric version. */
+/** Public release codename (e.g. Lyra); shown on the root cover and in About. */
 const appCodename = pkg.codename ?? pkg.version;
 const rootEl = ref<HTMLElement | null>(null);
-const catRail = ref<HTMLElement | null>(null);
 const groupRail = ref<HTMLElement | null>(null);
+const optionRail = ref<HTMLElement | null>(null);
+
+/* --------------------------- band geometry -------------------------------- */
+/* Sizes come from `core/railBudget`, the very module the home page measures
+   with, so each band here matches its home counterpart to the pixel: the root
+   is the big card (ch × 0.25) and levels two and three are rail cards (cover +
+   the same caption slot). A band therefore never changes height when its
+   contents change — an empty rail keeps exactly the strip a full one has. */
+const { cardW: heroEdge, measure: measureHero } = useRecRail();
+const { cover: railCover, cardH: railBandH, measure: measureRail } = useRailBudget();
+function measureBands() {
+  measureHero(rootEl.value);
+  measureRail(rootEl.value);
+}
+
+/** Levels two and three both carry this fixed heading. */
+const SUBSET_LABEL = computed(() => t("settings.subsets"));
 
 /* ------------------------------ trail state ------------------------------ */
 
-type Frame = { kind: "category"; id: CategoryId } | { kind: "group"; category: CategoryId; id: string };
-const frames = ref<Frame[]>([]);
-const searchOpen = ref(true);
+const activeGroup = ref<GroupId | null>(null);
 const draft = ref("");
 const needle = computed(() => draft.value.trim().toLowerCase());
 const searching = computed(() => needle.value.length > 0);
-const indexMode = computed(() => frames.value.length > 0 || searchOpen.value || searching.value);
-const level = computed(() => frames.value.length);
-const activeCategory = computed<CategoryId | null>(() => (frames.value[0]?.kind === "category" ? frames.value[0].id : null));
-const activeGroup = computed<string | null>(() => {
-  const second = frames.value[1];
-  return second && second.kind === "group" ? second.id : null;
-});
-const activeCategoryMeta = computed(() => SETTINGS_CATEGORIES.find((item) => item.id === activeCategory.value) ?? null);
-const activeGroupMeta = computed(() => {
-  const category = activeCategory.value;
-  const group = activeGroup.value;
-  if (!category || !group) return null;
-  return findGroup(category, group) ?? null;
-});
+const activeGroupMeta = computed(() => (activeGroup.value ? findGroup(activeGroup.value) ?? null : null));
 const CRUMB_SEP = " > ";
 /** Empty band placeholder: a band stays on screen with a kaomoji, never blank. */
 const EMPTY_FACE = "(・ω・)";
-const trailLabels = computed<string[]>(() =>
-  frames.value.map((frame) =>
-    frame.kind === "category"
-      ? t(SETTINGS_CATEGORIES.find((item) => item.id === frame.id)?.titleKey ?? "")
-      : t(findGroup(frame.category, frame.id)?.titleKey ?? ""),
-  ),
-);
+/** Root crumb stays in the tree but is hidden, as on the library page. */
+const SHOW_ROOT_CRUMB = false;
+const trailLabels = computed<string[]>(() => (activeGroupMeta.value ? [t(activeGroupMeta.value.titleKey)] : []));
 
-/** `设置 > 常规 > 外观`: the root crumb, then one step per pushed frame. */
+/** Deep editors that need more than a tap; one open at a time. */
+type Expanded = "nickname" | "cacheDir" | "prefetch" | "concurrent" | "sources" | "providers" | "display" | null;
+const expanded = ref<Expanded>(null);
 
-/** Rows each group owns; also the count printed under a group card. */
-const GROUP_ROWS: Record<string, string[]> = {
-  profile: ["profile.nickname", "profile.cloud"],
-  appearance: ["appearance.theme", "appearance.accent", "appearance.language"],
-  downloads: ["downloads.downloading", "downloads.downloaded"],
-  about: ["about.version", "about.author"],
-  cacheDir: ["cache.dir"],
-  stream: ["cache.stream", "cache.usage", "cache.prefetch"],
-  download: ["cache.concurrent"],
-  storage: ["cache.pinned", "cache.clear"],
-  sources: ["sources.list"],
-  sync: ["sources.syncTarget", "sources.cloud"],
-  lyricFetch: ["lyrics.enabled", "lyrics.providers"],
-  lyricDisplay: ["lyrics.blur", "lyrics.classic"],
-};
-
-const rowsOf = (groupId: string) => GROUP_ROWS[groupId] ?? [];
-
-function openCategory(id: CategoryId) {
-  frames.value = [{ kind: "category", id }];
+function openGroup(id: GroupId) {
+  activeGroup.value = id;
+  expanded.value = null;
   if (groupRail.value) groupRail.value.scrollLeft = 0;
+  if (optionRail.value) optionRail.value.scrollLeft = 0;
   scrollPageToTop();
 }
 
-function openGroup(id: string) {
-  const category = activeCategory.value;
-  if (!category) return;
-  frames.value = [{ kind: "category", id: category }, { kind: "group", category, id }];
-  scrollPageToTop();
+function closeGroup() {
+  activeGroup.value = null;
+  expanded.value = null;
 }
 
-function openSearch() {
-  searchOpen.value = true;
-}
-
-/** Back: clear the keyword first, then pop one frame, then leave for home. */
+/** Back: clear the keyword first, then drop the group, then leave for home. */
 function backDetail() {
   if (searching.value) draft.value = "";
-  else if (frames.value.length > 0) frames.value = frames.value.slice(0, -1);
+  else if (activeGroup.value) closeGroup();
   else emit("selectTab", "home");
 }
 
@@ -133,7 +117,8 @@ function handleBack(): boolean {
   // Hidden copies (the other layout branch) never consume the press.
   if (!rootEl.value || rootEl.value.offsetParent === null) return false;
   if (searching.value) { draft.value = ""; return true; }
-  if (frames.value.length > 0) { frames.value = frames.value.slice(0, -1); return true; }
+  if (expanded.value) { expanded.value = null; return true; }
+  if (activeGroup.value) { closeGroup(); return true; }
   return false;
 }
 
@@ -156,15 +141,14 @@ function scrollPageToTop() {
 
 /* --------------------------------- search -------------------------------- */
 
-const categoryTitle = (id: CategoryId) => t(SETTINGS_CATEGORIES.find((item) => item.id === id)?.titleKey ?? "");
-const groupTitle = (entry: SettingEntry) => t(findGroup(entry.category, entry.group)?.titleKey ?? "");
+const groupTitleOf = (id: GroupId) => t(findGroup(id)?.titleKey ?? "");
 
-/** A keyword matches the row's own label, its aliases, or the category/group it sits under. */
+/** A keyword matches the option's label, its aliases, or the group it sits under. */
 const hits = computed<SettingEntry[]>(() => {
   const n = needle.value;
   if (!n) return [];
   return SETTINGS_INDEX.filter((entry) => {
-    const haystack = [t(entry.labelKey), categoryTitle(entry.category), groupTitle(entry), ...entry.keywords].join(" ").toLowerCase();
+    const haystack = [t(entry.labelKey), groupTitleOf(entry.group), ...entry.keywords].join(" ").toLowerCase();
     return haystack.includes(n);
   });
 });
@@ -172,10 +156,10 @@ const hits = computed<SettingEntry[]>(() => {
 const flashId = ref<string | null>(null);
 let flashTimer = 0;
 
-/** Jump to a row: land its frames, then scroll it into view and highlight it briefly. */
+/** Jump to an option: land its group, then scroll the tile into view and flash it. */
 async function revealSetting(entry: SettingEntry) {
-  frames.value = [{ kind: "category", id: entry.category }, { kind: "group", category: entry.category, id: entry.group }];
-  searchOpen.value = true;
+  activeGroup.value = entry.group;
+  expanded.value = null;
   draft.value = "";
   await nextTick();
   const target = rootEl.value?.querySelector<HTMLElement>(`[data-setting="${entry.id}"]`);
@@ -286,7 +270,6 @@ const streamBytes = ref(0);
 const streamLimitBytes = ref(256 * 1024 * 1024);
 const cachePinned = ref(0);
 const clearingCache = ref(false);
-const streamPercent = computed(() => (streamLimitBytes.value > 0 ? Math.min(100, (streamBytes.value / streamLimitBytes.value) * 100) : 0));
 let usageTimer = 0;
 
 async function refreshUsage() {
@@ -353,9 +336,220 @@ function setOnlineProviders(next: LyricProvider[]) {
   lyrics.setProviders(["local", ...next.filter((provider) => provider !== "local")]);
 }
 
+/* --------------------------------- tiles ---------------------------------- */
+
+/** One square option cover: label under it, value as its caption. */
+interface Tile {
+  key: string;
+  label: string;
+  value?: string;
+  icon?: Component;
+  /** Fill the cover with this colour (theme / accent previews). */
+  swatch?: string;
+  /** Ink on a filled cover. */
+  ink?: string;
+  selected?: boolean;
+  run: () => void;
+}
+
+const yesNo = (on: boolean) => t(on ? "settings.options.on" : "settings.options.off");
+
+const options = computed<Tile[]>(() => {
+  const group = activeGroup.value;
+  if (!group) return [];
+  switch (group) {
+    case "profile":
+      return [
+        {
+          key: "profile.nickname",
+          label: profile.profile.nickname.trim() || t("settings.profile.nicknamePlaceholder"),
+          value: t("settings.profile.nickname"),
+          icon: User,
+          selected: expanded.value === "nickname",
+          run: () => { expanded.value = expanded.value === "nickname" ? null : "nickname"; },
+        },
+      ];
+    case "theme":
+      return (["light", "dark"] as const).map((id) => ({
+        key: `theme.${id}`,
+        label: t(id === "light" ? "theme.light" : "theme.dark"),
+        icon: THEME_FACES[id],
+        swatch: id === "light" ? "#f3f1ec" : "#17191d",
+        ink: id === "light" ? "#3a3a3a" : "#f2f2f2",
+        selected: theme.value === id,
+        run: () => { theme.value = id; },
+      }));
+    case "color":
+      return accents.map((item) => ({
+        key: `color.${item.id}`,
+        label: t(item.key),
+        swatch: item.swatch,
+        ink: "#ffffff",
+        selected: accent.value === item.id,
+        run: () => { accent.value = item.id; },
+      }));
+    case "language":
+      return localeOptions.map((item) => ({
+        key: `language.${item.id}`,
+        label: t(item.labelKey),
+        icon: Languages,
+        selected: locale.value === item.id,
+        run: () => { locale.value = item.id; },
+      }));
+    case "downloads":
+      return [
+        {
+          key: "downloads.downloading",
+          label: t("settings.downloads.downloading"),
+          value: t("settings.downloads.desc"),
+          icon: SlidersHorizontal,
+          run: () => emit("downloading"),
+        },
+        {
+          key: "downloads.downloaded",
+          label: t("settings.downloads.downloaded"),
+          icon: HardDrive,
+          run: () => emit("downloaded"),
+        },
+        {
+          key: "cache.concurrent",
+          label: t("settings.cache.concurrent"),
+          value: t("settings.options.count", { count: maxConcurrentDownloads.value }),
+          icon: SlidersHorizontal,
+          selected: expanded.value === "concurrent",
+          run: () => { expanded.value = expanded.value === "concurrent" ? null : "concurrent"; },
+        },
+      ];
+    case "about":
+      return [
+        { key: "about.version", label: t("settings.about.version"), value: appCodename, icon: SlidersHorizontal, run: () => {} },
+        { key: "about.author", label: t("settings.about.author"), value: t("settings.about.authorName"), icon: User, run: () => {} },
+      ];
+    case "cacheDir":
+      return [
+        {
+          key: "cache.dir",
+          label: t("settings.cache.dir"),
+          value: cacheDir.value || "—",
+          icon: HardDrive,
+          selected: expanded.value === "cacheDir",
+          run: () => { expanded.value = expanded.value === "cacheDir" ? null : "cacheDir"; },
+        },
+        {
+          key: "cache.pinned",
+          label: t("settings.cache.pinned"),
+          value: formatBytes(cachePinned.value),
+          icon: HardDrive,
+          run: () => {},
+        },
+        {
+          key: "cache.clear",
+          label: t(clearingCache.value ? "settings.cache.clearing" : "settings.cache.clear"),
+          value: t("settings.cache.clearHint"),
+          icon: Trash2,
+          run: () => void clearCache(),
+        },
+      ];
+    case "stream":
+      return [
+        {
+          key: "cache.stream",
+          label: t("settings.cache.streamEnabled"),
+          value: yesNo(streamEnabled.value),
+          icon: SlidersHorizontal,
+          selected: streamEnabled.value,
+          run: () => void toggleStreamEnabled(),
+        },
+        {
+          key: "cache.usage",
+          label: t("settings.cache.usage"),
+          value: `${formatBytes(streamBytes.value)} / ${formatBytes(streamLimitBytes.value)}`,
+          icon: HardDrive,
+          run: () => {},
+        },
+        {
+          key: "cache.prefetch",
+          label: t("settings.cache.prefetch"),
+          value: t("settings.options.seconds", { count: prefetchSeconds.value }),
+          icon: SlidersHorizontal,
+          selected: expanded.value === "prefetch",
+          run: () => { expanded.value = expanded.value === "prefetch" ? null : "prefetch"; },
+        },
+      ];
+    case "sources":
+      return [
+        {
+          key: "sources.list",
+          label: t("settings.sources.title"),
+          value: t("settings.options.sources", { count: sources.sources.length }),
+          icon: HardDrive,
+          selected: expanded.value === "sources",
+          run: () => { expanded.value = expanded.value === "sources" ? null : "sources"; },
+        },
+      ];
+    case "sync":
+      return [
+        {
+          key: "sources.syncTarget",
+          label: t("settings.rows.syncTarget"),
+          value: sources.sources.find((source) => source.id === sources.syncId)?.name ?? t("settings.rows.syncNone"),
+          icon: Palette,
+          run: () => {},
+        },
+        {
+          key: "sources.cloud",
+          label: t("settings.rows.cloudStatus"),
+          value: sources.hasCloudSync ? t("settings.rows.linked") : t("settings.rows.unlinked"),
+          icon: Palette,
+          run: () => {},
+        },
+      ];
+    case "lyricFetch":
+      return [
+        {
+          key: "lyrics.enabled",
+          label: t("settings.lyrics.enable"),
+          value: yesNo(lyrics.enabled),
+          icon: Search,
+          selected: lyrics.enabled,
+          run: () => { lyrics.enabled = !lyrics.enabled; },
+        },
+        {
+          key: "lyrics.providers",
+          label: t("settings.lyrics.providers"),
+          value: t("settings.options.providers", { count: onlineProviders.value.length }),
+          icon: Search,
+          selected: expanded.value === "providers",
+          run: () => { expanded.value = expanded.value === "providers" ? null : "providers"; },
+        },
+      ];
+    case "lyricDisplay":
+      return [
+        {
+          key: "lyrics.blur",
+          label: t("settings.lyrics.blur"),
+          value: yesNo(lyrics.backgroundBlur),
+          icon: Search,
+          selected: lyrics.backgroundBlur,
+          run: () => { lyrics.backgroundBlur = !lyrics.backgroundBlur; },
+        },
+        {
+          key: "lyrics.classic",
+          label: t("settings.lyrics.classicTitle"),
+          value: t("settings.options.presets"),
+          icon: Search,
+          selected: expanded.value === "display",
+          run: () => { expanded.value = expanded.value === "display" ? null : "display"; },
+        },
+      ];
+    default:
+      return [];
+  }
+});
+
 /* --------------------------------- derived -------------------------------- */
 
-/** Keep the selected card in view when the trail is restored from search. */
+/** Keep the selected group in view when the trail is restored from search. */
 function centerInRail(rail: HTMLElement | null, selector: string) {
   if (!rail) return;
   const item = rail.querySelector<HTMLElement>(selector);
@@ -364,23 +558,16 @@ function centerInRail(rail: HTMLElement | null, selector: string) {
   rail.scrollTo({ left: Math.max(0, offset - (rail.clientWidth - item.clientWidth) / 2), behavior: "smooth" });
 }
 
-watch([activeCategory, activeGroup], async () => {
+watch(activeGroup, async () => {
   await nextTick();
-  if (activeCategory.value) centerInRail(catRail.value, `[data-cat="${activeCategory.value}"]`);
   if (activeGroup.value) centerInRail(groupRail.value, `[data-group="${activeGroup.value}"]`);
 });
-
-const avatarInitial = computed(() => {
-  const name = profile.nickname.trim();
-  return name ? Array.from(name)[0]?.toUpperCase() ?? "" : "";
-});
-
-const syncTargetName = computed(() => sources.sources.find((source) => source.id === sources.syncId)?.name ?? null);
-const categoryGroups = computed(() => activeCategoryMeta.value?.groups ?? []);
 
 let unregisterBack = () => {};
 
 onMounted(() => {
+  measureBands();
+  window.addEventListener("resize", measureBands);
   bindShellGesture();
   unregisterBack = registerBackHandler(handleBack);
   void invoke<string>("get_cache_dir").then((dir) => (cacheDir.value = dir)).catch(() => {});
@@ -396,6 +583,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("resize", measureBands);
   unbindShellGesture();
   unregisterBack();
   window.clearInterval(usageTimer);
@@ -404,12 +592,8 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.settings-card {
-  overflow: hidden;
-}
-
-/* Level-three rows and search hits flash the accent when reached from search. */
-.settings-card :deep(.is-flash) {
+/* Level covers and search hits flash the accent when reached from search. */
+.is-flash {
   animation: settings-flash 1.4s ease-out;
 }
 
@@ -418,7 +602,7 @@ onBeforeUnmount(() => {
   100% { background-color: transparent; }
 }
 
-/* Cover glyph sits top-left on the wash; turns accent while its category is open. */
+/* Cover glyph sits top-left on the wash; turns accent while its group is open. */
 .settings-wash {
   position: absolute;
   inset: 0;
@@ -436,12 +620,11 @@ onBeforeUnmount(() => {
   color: var(--dim);
 }
 
-.settings-card--current .settings-cover-icon,
-.border-accent .settings-category-icon {
+.settings-card--current .settings-cover-icon {
   color: var(--accent);
 }
 
-/* A stacked block inside a level-three card: label, control, note. */
+/* A single editing block below the option rail: label, control, note. */
 .settings-block {
   display: grid;
   gap: calc(var(--ch, 100vh) * 0.009);
@@ -499,49 +682,12 @@ onBeforeUnmount(() => {
   color: var(--accent-fg);
 }
 
-/* Icon-only commit button, same square as the numeric field's height. */
+/* Icon-only commit button, same square as the field height. */
 .settings-save--icon {
   display: grid;
   width: calc(var(--ch, 100vh) * 0.062);
   padding: 0;
   place-items: center;
-}
-
-.settings-choice {
-  display: inline-flex;
-  border: 1px solid var(--line);
-}
-
-.settings-choice > button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: calc(var(--ch, 100vh) * 0.052);
-  padding: 0 calc(var(--cw, 100vw) * 0.028);
-  font-size: min(calc(var(--cw) * 0.03 * var(--rail-scale, 1)), calc(var(--ch, 100vh) * 0.022 * var(--rail-scale, 1)));
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.settings-choice > button + button {
-  border-left: 1px solid var(--line);
-}
-
-.settings-choice > button.is-on {
-  background: var(--accent);
-  color: var(--accent-fg);
-}
-
-.settings-swatch {
-  width: calc(min(var(--ch, 100vh) * 0.033, var(--cw, 100vw) * 0.045));
-  height: calc(min(var(--ch, 100vh) * 0.033, var(--cw, 100vw) * 0.045));
-  outline: 1px solid transparent;
-  outline-offset: 2px;
-  transition: transform 200ms ease-out;
-}
-
-.settings-swatch:active {
-  transform: scale(0.9);
 }
 
 .settings-chip {
@@ -558,53 +704,25 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
 }
-
-.settings-progress {
-  display: block;
-  width: 100%;
-  height: 6px;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--fg) 12%, transparent);
-}
-
-.settings-progress > span {
-  display: block;
-  height: 100%;
-  background: var(--accent);
-  transition: width 320ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
 </style>
 
 <template>
   <div ref="rootEl" class="home-root-pad home-page-min mx-auto w-full">
-    <!-- Header: the avatar folds into the search box; the right square keeps the
-         library destination at every level. -->
+    <!-- Header: search box open by default (same shape as the library), with the
+         home square on the right. -->
     <div class="home-mt-card flex items-center gap-3">
-      <button
-        v-if="!indexMode"
-        type="button"
-        class="home-header__avatar ak-clip-tr grid shrink-0 place-items-center border border-line bg-surface text-accent active:scale-95"
-        :aria-label="t('settings.search.placeholder')"
-        :title="t('settings.search.placeholder')"
-        @click="openSearch"
-      >
-        <span v-if="avatarInitial" class="home-header__initial font-bold leading-none">{{ avatarInitial }}</span>
-        <User v-else class="home-header__icon" :size="20" />
-      </button>
-      <div v-if="!indexMode" class="min-w-0 flex-1">
-        <p class="home-section-title truncate font-bold tracking-tight">{{ t("settings.title") }}</p>
-      </div>
-      <label v-else class="lib-search flex min-w-0 flex-1 items-center gap-3 border border-line bg-surface px-3 ak-clip-tr">
+      <label class="lib-search flex min-w-0 flex-1 items-center gap-3 border border-line bg-surface px-3 ak-clip-tr">
         <button type="button" class="grid shrink-0 place-items-center text-dim hover:text-fg" :aria-label="t('controls.collapse')" @click="backDetail">
           <ChevronLeft :size="18" :stroke-width="2" />
         </button>
         <Search :size="17" :stroke-width="2" class="shrink-0 text-dim" />
+        <span v-if="SHOW_ROOT_CRUMB" class="shrink-0 truncate text-sm text-dim">{{ t("settings.search.root") }}{{ CRUMB_SEP }}</span>
         <span v-if="trailLabels.length" class="shrink-0 truncate text-sm text-dim">{{ trailLabels.join(CRUMB_SEP) }}{{ CRUMB_SEP }}</span>
         <input
           :value="draft"
           type="search"
           class="min-w-0 flex-1 bg-transparent text-sm text-fg outline-none placeholder:text-dim"
-          :placeholder="trailLabels.length ? t('library.search') : t('settings.search.placeholder')"
+          :placeholder="t('settings.search.placeholder')"
           :aria-label="t('settings.search.placeholder')"
           @input="onSearchInput"
         />
@@ -620,22 +738,25 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <!-- Search results: every matching setting row, with where it lives underneath. -->
-    <section v-if="searching" class="home-mt-section">
-      <!-- No hit: keep the same kaomoji block as the other empty bands. -->
-      <div v-if="!hits.length" class="settings-list">
-        <div class="settings-row flex items-center">
-          <p class="home-card-title truncate font-medium text-muted">{{ EMPTY_FACE }}</p>
+    <!-- Search results: every matching option, with the group it lives in underneath. -->
+    <section v-if="searching">
+      <div v-if="!hits.length" class="home-pb-rail flex" :style="{ height: `${railBandH}px` }">
+        <div class="home-rail-card flex shrink-0 flex-col" :style="{ width: `${railCover}px` }">
+          <div class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
+            <span class="home-card-initial absolute inset-0 grid place-items-center font-black text-dim">♪</span>
+          </div>
+          <div class="home-mt-card w-full min-w-0">
+            <p class="home-card-title truncate font-medium text-muted">{{ EMPTY_FACE }}</p>
+          </div>
         </div>
       </div>
-      <div v-else class="ak-clip-tr border border-line bg-surface settings-card">
+      <div v-else class="settings-list">
         <SettingsRow
           v-for="hit in hits"
           :key="hit.id"
-          :data-setting="hit.id"
           :class="{ 'is-flash': flashId === hit.id }"
           :title="t(hit.labelKey)"
-          :hint="`${categoryTitle(hit.category)}${CRUMB_SEP}${groupTitle(hit)}`"
+          :hint="groupTitleOf(hit.group)"
           clickable
           @click="revealSetting(hit)"
         >
@@ -647,265 +768,194 @@ onBeforeUnmount(() => {
     </section>
 
     <template v-else>
-      <!-- Level 1: categories as big covers — the same card the home rail uses. -->
-      <section class="home-mt-section">
-        <div ref="catRail" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto">
+      <!-- Level 1: one large cover for the page itself. Tapping it drops the
+           open group and returns to the group rail. -->
+      <section>
+        <div class="home-mb-title home-mt-section flex items-center justify-between">
+          <p class="home-section-title truncate font-bold tracking-tight">{{ t("settings.title") }}</p>
+        </div>
+        <div class="home-pb-rail flex" :style="{ height: `${heroEdge}px` }">
           <button
-            v-for="(category, index) in SETTINGS_CATEGORIES"
-            :key="category.id"
-            :data-cat="category.id"
             type="button"
-            class="home-rec-card ak-clip-tr relative aspect-square shrink-0 overflow-hidden border text-left"
-            :class="activeCategory === category.id ? 'border-accent settings-card--current' : 'border-line'"
-            :style="{ width: 'calc(var(--ch, 100vh) * 0.25)', backgroundColor: 'var(--surface)' }"
-            @click="openCategory(category.id)"
+            class="home-rec-card ak-clip-tr relative shrink-0 overflow-hidden border text-left"
+            :class="activeGroup ? 'border-line' : 'border-accent settings-card--current'"
+            :style="{ width: `${heroEdge}px`, height: `${heroEdge}px` }"
+            @click="closeGroup"
           >
             <span class="settings-wash"></span>
-            <component :is="category.icon" class="settings-cover-icon absolute" :size="26" :stroke-width="2" />
-            <span class="absolute right-[6%] top-[4%] text-[10px] tabular-nums text-dim">{{ String(index).padStart(2, "0") }}</span>
+            <SlidersHorizontal class="settings-cover-icon absolute" :size="26" :stroke-width="2" />
             <div class="absolute inset-x-0 bottom-0 px-[7%] pb-[6%]">
-              <p class="home-rec-title truncate font-semibold text-fg">{{ t(category.titleKey) }}</p>
-              <p class="home-rec-artist home-mt-caption truncate text-muted">{{ t("settings.rows.groups", { count: category.groups.length }) }}</p>
+              <p class="home-rec-title truncate font-semibold text-fg">{{ t("settings.title") }}</p>
+              <p class="home-rec-artist home-mt-caption truncate text-muted">{{ appCodename }}</p>
             </div>
           </button>
         </div>
       </section>
 
-      <!-- Level 2: the opened category's groups on the small card rail. The band
-           stays on screen with a kaomoji before a category is opened. -->
-      <section class="home-mt-section">
-        <div class="home-mb-title home-mt-card flex items-center justify-between">
-          <p class="home-section-title truncate font-bold tracking-tight">{{ activeCategoryMeta ? t(activeCategoryMeta.titleKey) : "" }}</p>
+      <!-- Level 2: every group on one rail of small square covers. -->
+      <section>
+        <div class="home-mb-title home-mt-section flex items-center justify-between">
+          <p class="home-section-title truncate font-bold tracking-tight">{{ SUBSET_LABEL }}</p>
         </div>
-        <div v-if="categoryGroups.length" ref="groupRail" class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto">
+        <div
+          ref="groupRail"
+          class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto"
+          :style="{ height: `${railBandH}px` }"
+        >
           <button
-            v-for="group in categoryGroups"
+            v-for="group in SETTINGS_GROUPS"
             :key="group.id"
             :data-group="group.id"
             type="button"
-            class="flex shrink-0 flex-col text-left"
-            :style="{ width: 'calc(var(--ch, 100vh) * 0.25 / 3)' }"
+            class="home-rail-card flex shrink-0 flex-col overflow-hidden text-left"
+            :style="{ width: `${railCover}px` }"
             @click="openGroup(group.id)"
           >
             <div
-              class="ak-clip-tr relative aspect-square w-full overflow-hidden border"
+              class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border"
               :class="activeGroup === group.id ? 'border-accent settings-card--current' : 'border-line'"
-              style="background: var(--surface)"
+              :style="{ height: `${railCover}px`, background: 'var(--surface)' }"
             >
               <span class="settings-wash"></span>
-              <component :is="group.icon" class="absolute inset-0 m-auto text-dim" :size="20" :stroke-width="2" />
+              <component :is="group.icon" class="absolute inset-0 m-auto" :size="20" :stroke-width="2" :class="activeGroup === group.id ? 'text-accent' : 'text-dim'" />
             </div>
-            <div class="home-mt-card min-w-0">
+            <div class="home-mt-card w-full min-w-0">
               <p class="home-card-title truncate font-medium">{{ t(group.titleKey) }}</p>
-              <p class="home-card-artist truncate text-muted">{{ t("settings.rows.settings", { count: rowsOf(group.id).length }) }}</p>
+              <p class="home-card-artist truncate text-muted">{{ t("settings.rows.settings", { count: GROUP_OPTIONS[group.id] }) }}</p>
             </div>
           </button>
         </div>
-        <div v-else class="home-pb-rail flex" :style="{ height: 'calc(var(--ch, 100vh) * 0.25 / 3)' }">
-          <div class="flex shrink-0 flex-col" :style="{ width: 'calc(var(--ch, 100vh) * 0.25 / 3)' }">
-            <div class="ak-clip-tr relative aspect-square w-full overflow-hidden border border-line" style="background: var(--surface)">
-              <span class="absolute inset-0 grid place-items-center font-black text-dim">♪</span>
+      </section>
+
+      <!-- Level 3: the group's options as square covers. Empty until a group is
+           picked, and then shaped exactly like a home band's empty rail. -->
+      <section>
+        <div class="home-mb-title home-mt-section flex items-center justify-between">
+          <p class="home-section-title truncate font-bold tracking-tight">{{ SUBSET_LABEL }}</p>
+        </div>
+
+        <div
+          v-if="options.length"
+          ref="optionRail"
+          class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto"
+          :style="{ height: `${railBandH}px` }"
+        >
+          <button
+            v-for="tile in options"
+            :key="tile.key"
+            :data-setting="tile.key"
+            type="button"
+            class="home-rail-card flex shrink-0 flex-col overflow-hidden text-left"
+            :class="{ 'is-flash': flashId === tile.key }"
+            :style="{ width: `${railCover}px` }"
+            @click="tile.run()"
+          >
+            <div
+              class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border"
+              :class="tile.selected ? 'border-accent settings-card--current' : 'border-line'"
+              :style="{ height: `${railCover}px`, backgroundColor: tile.swatch ?? 'var(--surface)' }"
+            >
+              <span v-if="!tile.swatch" class="settings-wash"></span>
+              <component
+                v-if="tile.icon"
+                :is="tile.icon"
+                class="absolute inset-0 m-auto"
+                :size="20"
+                :stroke-width="2"
+                :style="tile.ink ? { color: tile.ink } : undefined"
+                :class="tile.ink ? '' : tile.selected ? 'text-accent' : 'text-dim'"
+              />
+              <Check
+                v-if="tile.selected"
+                class="absolute right-[8%] top-[8%]"
+                :size="14"
+                :stroke-width="2.5"
+                :style="tile.ink ? { color: tile.ink } : undefined"
+                :class="tile.ink ? '' : 'text-accent'"
+              />
             </div>
-            <div class="home-mt-card min-w-0">
+            <div class="home-mt-card w-full min-w-0">
+              <p class="home-card-title truncate font-medium">{{ tile.label }}</p>
+              <p class="home-card-artist truncate text-muted">{{ tile.value ?? "" }}</p>
+            </div>
+          </button>
+        </div>
+
+        <div v-else class="home-pb-rail flex" :style="{ height: `${railBandH}px` }">
+          <div class="home-rail-card flex shrink-0 flex-col" :style="{ width: `${railCover}px` }">
+            <div class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
+              <span class="home-card-initial absolute inset-0 grid place-items-center font-black text-dim">♪</span>
+            </div>
+            <div class="home-mt-card w-full min-w-0">
               <p class="home-card-title truncate font-medium text-muted">{{ EMPTY_FACE }}</p>
             </div>
           </div>
         </div>
-        <p v-if="level === 1" class="settings-note home-mt-card">{{ t("settings.rows.pickGroup") }}</p>
-      </section>
 
-      <!-- Level 3: the concrete settings of the opened group. Also always on
-           screen: an unopened group leaves one kaomoji block. -->
-      <section class="home-mt-section">
-        <div class="home-mb-title home-mt-card flex items-center justify-between">
-          <p class="home-section-title truncate font-bold tracking-tight">{{ activeGroupMeta ? t(activeGroupMeta.titleKey) : "" }}</p>
+        <!-- One editor at a time, under the rail it belongs to. -->
+        <div v-if="activeGroup === 'about'" class="home-mt-card">
+          <p class="settings-note">{{ t("settings.about.tagline") }}</p>
         </div>
 
-        <!-- Sources keeps its editor card: one row cannot carry a URL, a user and a
-             password field per source. -->
-        <SourcesSettings v-if="activeGroup === 'sources'" />
-
-        <div v-else-if="!activeGroup" class="settings-list">
-          <div class="settings-row flex items-center">
-            <p class="home-card-title truncate font-medium text-muted">{{ EMPTY_FACE }}</p>
+        <div v-else-if="expanded" class="settings-list home-mt-card">
+          <!-- Nickname: tap the name on its cover to come back here and edit it. -->
+          <div v-if="expanded === 'nickname'" class="settings-block">
+            <label class="settings-block__label" for="settings-nickname">{{ t("settings.profile.nickname") }}</label>
+            <div class="flex items-center gap-2">
+              <input
+                id="settings-nickname"
+                v-model="profile.profile.nickname"
+                maxlength="32"
+                class="settings-field flex-1"
+                :placeholder="t('settings.profile.nicknamePlaceholder')"
+                @change="profile.setNickname(profile.profile.nickname)"
+              />
+              <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.save')" :title="t('settings.cache.save')" @click="profile.setNickname(profile.profile.nickname)"><Check :size="16" /></button>
+            </div>
+            <p class="settings-note">{{ t("settings.profile.desc") }}</p>
           </div>
-        </div>
 
-        <div v-else class="settings-list">
-          <template v-if="activeGroup === 'profile'">
-            <SettingsRow :data-setting="'profile.nickname'" :class="{ 'is-flash': flashId === 'profile.nickname' }" :title="t('settings.profile.nickname')" :hint="t('settings.profile.desc')">
-              <template #control>
-                <input
-                  v-model="profile.profile.nickname"
-                  maxlength="32"
-                  class="settings-field w-full"
-                  :placeholder="t('settings.profile.nicknamePlaceholder')"
-                  @change="profile.setNickname(profile.profile.nickname)"
-                />
-              </template>
-            </SettingsRow>
-            <SettingsRow :data-setting="'profile.cloud'" :class="{ 'is-flash': flashId === 'profile.cloud' }" :title="t('settings.rows.cloudSync')" :hint="sources.hasCloudSync ? t('settings.profile.synced') : t('settings.profile.localOnly')">
-              <template #control>
-                <span class="settings-chip" :class="sources.hasCloudSync ? 'is-on' : ''">{{ sources.hasCloudSync ? t("settings.rows.linked") : t("settings.rows.unlinked") }}</span>
-              </template>
-            </SettingsRow>
-          </template>
-
-          <template v-else-if="activeGroup === 'appearance'">
-            <SettingsRow :data-setting="'appearance.theme'" :class="{ 'is-flash': flashId === 'appearance.theme' }" :title="t('theme.label')">
-              <template #control>
-                <div class="settings-choice">
-                  <button type="button" :class="theme === 'light' ? 'is-on' : ''" @click="theme = 'light'"><Sun :size="13" />{{ t("theme.light") }}</button>
-                  <button type="button" :class="theme === 'dark' ? 'is-on' : ''" @click="theme = 'dark'"><Moon :size="13" />{{ t("theme.dark") }}</button>
-                </div>
-              </template>
-            </SettingsRow>
-            <SettingsRow :data-setting="'appearance.accent'" :class="{ 'is-flash': flashId === 'appearance.accent' }" :title="t('accent.label')">
-              <template #control>
-                <div class="flex flex-wrap items-center justify-end gap-1.5">
-                  <button
-                    v-for="item in accents"
-                    :key="item.id"
-                    type="button"
-                    class="settings-swatch"
-                    :style="{ backgroundColor: item.swatch, outlineColor: accent === item.id ? 'var(--fg)' : 'transparent' }"
-                    :title="t(item.key)"
-                    @click="accent = item.id"
-                  ></button>
-                </div>
-              </template>
-            </SettingsRow>
-            <SettingsRow :data-setting="'appearance.language'" :class="{ 'is-flash': flashId === 'appearance.language' }" :title="t('language.label')">
-              <template #control>
-                <div class="settings-choice">
-                  <button
-                    v-for="item in localeOptions"
-                    :key="item.id"
-                    type="button"
-                    :class="locale === item.id ? 'is-on' : ''"
-                    @click="locale = item.id"
-                  >{{ t(item.labelKey) }}</button>
-                </div>
-              </template>
-            </SettingsRow>
-          </template>
-
-          <template v-else-if="activeGroup === 'downloads'">
-            <SettingsRow :data-setting="'downloads.downloading'" :class="{ 'is-flash': flashId === 'downloads.downloading' }" :title="t('settings.downloads.downloading')" :hint="t('settings.downloads.desc')" clickable @click="emit('downloading')">
-              <template #control><ChevronRight :size="16" class="text-dim" /></template>
-            </SettingsRow>
-            <SettingsRow :data-setting="'downloads.downloaded'" :class="{ 'is-flash': flashId === 'downloads.downloaded' }" :title="t('settings.downloads.downloaded')" clickable @click="emit('downloaded')">
-              <template #control><ChevronRight :size="16" class="text-dim" /></template>
-            </SettingsRow>
-          </template>
-
-          <template v-else-if="activeGroup === 'about'">
-            <SettingsRow :data-setting="'about.version'" :class="{ 'is-flash': flashId === 'about.version' }" :title="t('settings.about.version')">
-              <template #control><span class="settings-value">{{ appCodename }}</span></template>
-            </SettingsRow>
-            <SettingsRow :data-setting="'about.author'" :class="{ 'is-flash': flashId === 'about.author' }" :title="t('settings.about.author')">
-              <template #control><span class="settings-value">{{ t("settings.about.authorName") }}</span></template>
-            </SettingsRow>
-            <div class="settings-block">
-              <p class="settings-note">{{ t("settings.about.tagline") }}</p>
+          <div v-else-if="expanded === 'cacheDir'" class="settings-block">
+            <label class="settings-block__label" for="settings-cache-dir">{{ t("settings.cache.dir") }}</label>
+            <div class="flex items-center gap-2">
+              <input id="settings-cache-dir" v-model="cacheDir" class="settings-field flex-1" />
+              <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.save')" :title="t('settings.cache.save')" @click="saveCacheDir"><Check :size="16" /></button>
             </div>
-          </template>
+            <p class="settings-note">{{ t("settings.cache.desc") }}</p>
+          </div>
 
-          <template v-else-if="activeGroup === 'cacheDir'">
-            <div :data-setting="'cache.dir'" class="settings-block" :class="{ 'is-flash': flashId === 'cache.dir' }">
-              <div class="flex items-center gap-2">
-                <input v-model="cacheDir" class="settings-field flex-1" />
-                <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.save')" :title="t('settings.cache.save')" @click="saveCacheDir"><Check :size="16" /></button>
-              </div>
-              <p class="settings-note">{{ t("settings.cache.desc") }}</p>
+          <div v-else-if="expanded === 'prefetch'" class="settings-block">
+            <label class="settings-block__label" for="settings-prefetch">{{ t("settings.cache.prefetch") }}</label>
+            <div class="flex items-center gap-2">
+              <input id="settings-prefetch" v-model.number="prefetchSeconds" type="number" min="30" max="200" step="10" class="settings-field w-24" />
+              <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.prefetchSave')" :title="t('settings.cache.prefetchSave')" @click="savePrefetchSeconds"><Check :size="16" /></button>
             </div>
-          </template>
+            <p class="settings-note">{{ t("settings.cache.prefetchDesc") }}</p>
+          </div>
 
-          <template v-else-if="activeGroup === 'stream'">
-            <SettingsRow :data-setting="'cache.stream'" :class="{ 'is-flash': flashId === 'cache.stream' }" :title="t('settings.cache.streamEnabled')" :hint="t('settings.cache.streamDesc')">
-              <template #control>
-                <input :checked="streamEnabled" class="ak-switch" type="checkbox" :aria-label="t('settings.cache.streamEnabled')" @change="toggleStreamEnabled" />
-              </template>
-            </SettingsRow>
-            <div :data-setting="'cache.usage'" class="settings-block" :class="{ 'is-flash': flashId === 'cache.usage' }">
-              <div class="flex items-baseline justify-between">
-                <span class="settings-block__label">{{ t("settings.cache.usage") }}</span>
-                <span class="settings-value">{{ formatBytes(streamBytes) }} / {{ formatBytes(streamLimitBytes) }}</span>
-              </div>
-              <span class="settings-progress"><span :style="{ width: `${streamPercent}%` }"></span></span>
+          <div v-else-if="expanded === 'concurrent'" class="settings-block">
+            <label class="settings-block__label" for="settings-concurrent">{{ t("settings.cache.concurrent") }}</label>
+            <div class="flex items-center gap-2">
+              <input id="settings-concurrent" v-model.number="maxConcurrentDownloads" type="number" min="1" max="8" step="1" class="settings-field w-24" />
+              <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.concurrentSave')" :title="t('settings.cache.concurrentSave')" @click="saveMaxConcurrentDownloads"><Check :size="16" /></button>
             </div>
-            <div :data-setting="'cache.prefetch'" class="settings-block" :class="{ 'is-flash': flashId === 'cache.prefetch' }">
-              <label class="settings-block__label">{{ t("settings.cache.prefetch") }}</label>
-              <div class="flex items-center gap-2">
-                <input v-model.number="prefetchSeconds" type="number" min="30" max="200" step="10" class="settings-field w-24" />
-                <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.prefetchSave')" :title="t('settings.cache.prefetchSave')" @click="savePrefetchSeconds"><Check :size="16" /></button>
-              </div>
-              <p class="settings-note">{{ t("settings.cache.prefetchDesc") }}</p>
-            </div>
-          </template>
+            <p class="settings-note">{{ t("settings.cache.concurrentDesc") }}</p>
+          </div>
 
-          <template v-else-if="activeGroup === 'download'">
-            <div :data-setting="'cache.concurrent'" class="settings-block" :class="{ 'is-flash': flashId === 'cache.concurrent' }">
-              <label class="settings-block__label">{{ t("settings.cache.concurrent") }}</label>
-              <div class="flex items-center gap-2">
-                <input v-model.number="maxConcurrentDownloads" type="number" min="1" max="8" step="1" class="settings-field w-24" />
-                <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.concurrentSave')" :title="t('settings.cache.concurrentSave')" @click="saveMaxConcurrentDownloads"><Check :size="16" /></button>
-              </div>
-              <p class="settings-note">{{ t("settings.cache.concurrentDesc") }}</p>
-            </div>
-          </template>
+          <!-- Sources keeps its editor card: one cover cannot carry a URL, a user
+               and a password field per source. -->
+          <SourcesSettings v-else-if="expanded === 'sources'" />
 
-          <template v-else-if="activeGroup === 'storage'">
-            <SettingsRow :data-setting="'cache.pinned'" :class="{ 'is-flash': flashId === 'cache.pinned' }" :title="t('settings.cache.pinned')">
-              <template #control><span class="settings-value">{{ formatBytes(cachePinned) }}</span></template>
-            </SettingsRow>
-            <SettingsRow
-              :data-setting="'cache.clear'"
-              :class="{ 'is-flash': flashId === 'cache.clear', 'opacity-60': clearingCache }"
-              :title="t(clearingCache ? 'settings.cache.clearing' : 'settings.cache.clear')"
-              :hint="t('settings.cache.clearHint')"
-              tone="danger"
-              clickable
-              @click="clearCache"
-            >
-              <template #control><Trash2 :size="16" class="text-rose-500" /></template>
-            </SettingsRow>
-          </template>
+          <div v-else-if="expanded === 'providers'" class="settings-block">
+            <span class="settings-block__label">{{ t("settings.lyrics.providers") }}</span>
+            <p class="settings-note">{{ t("settings.lyrics.providersHint") }}</p>
+            <LyricProviderOrder :model-value="onlineProviders" :disabled="!lyrics.enabled" @update:model-value="setOnlineProviders" />
+          </div>
 
-          <template v-else-if="activeGroup === 'sync'">
-            <SettingsRow :data-setting="'sources.syncTarget'" :class="{ 'is-flash': flashId === 'sources.syncTarget' }" :title="t('settings.rows.syncTarget')">
-              <template #control><span class="settings-value truncate">{{ syncTargetName ?? t("settings.rows.syncNone") }}</span></template>
-            </SettingsRow>
-            <SettingsRow
-              :data-setting="'sources.cloud'"
-              :class="{ 'is-flash': flashId === 'sources.cloud' }"
-              :title="t('settings.rows.cloudStatus')"
-              :hint="sources.hasCloudSync ? t('settings.sources.cloudAvailable') : t('settings.sources.cloudUnavailable')"
-            >
-              <template #control><span class="settings-chip" :class="sources.hasCloudSync ? 'is-on' : ''">{{ sources.hasCloudSync ? t("settings.rows.linked") : t("settings.rows.unlinked") }}</span></template>
-            </SettingsRow>
-          </template>
-
-          <template v-else-if="activeGroup === 'lyricFetch'">
-            <SettingsRow :data-setting="'lyrics.enabled'" :class="{ 'is-flash': flashId === 'lyrics.enabled' }" :title="t('settings.lyrics.enable')" :hint="t('settings.lyrics.enableHint')">
-              <template #control><input v-model="lyrics.enabled" class="ak-switch" type="checkbox" /></template>
-            </SettingsRow>
-            <div :data-setting="'lyrics.providers'" class="settings-block" :class="{ 'is-flash': flashId === 'lyrics.providers' }">
-              <span class="settings-block__label">{{ t("settings.lyrics.providers") }}</span>
-              <p class="settings-note">{{ t("settings.lyrics.providersHint") }}</p>
-              <LyricProviderOrder :model-value="onlineProviders" :disabled="!lyrics.enabled" @update:model-value="setOnlineProviders" />
-            </div>
-          </template>
-
-          <template v-else-if="activeGroup === 'lyricDisplay'">
-            <SettingsRow :data-setting="'lyrics.blur'" :class="{ 'is-flash': flashId === 'lyrics.blur' }" :title="t('settings.lyrics.blur')" :hint="t('settings.lyrics.blurHint')">
-              <template #control><input v-model="lyrics.backgroundBlur" class="ak-switch" type="checkbox" /></template>
-            </SettingsRow>
-            <div :data-setting="'lyrics.classic'" class="settings-block" :class="{ 'is-flash': flashId === 'lyrics.classic' }">
-              <span class="settings-block__label">{{ t("settings.lyrics.classicTitle") }}</span>
-              <LyricDisplayControls v-model="lyrics.classic" :available-fonts="allFonts" show-spacing show-ruby />
-            </div>
-          </template>
+          <div v-else-if="expanded === 'display'" class="settings-block">
+            <span class="settings-block__label">{{ t("settings.lyrics.classicTitle") }}</span>
+            <LyricDisplayControls v-model="lyrics.classic" :available-fonts="allFonts" show-spacing show-ruby />
+          </div>
         </div>
       </section>
     </template>
