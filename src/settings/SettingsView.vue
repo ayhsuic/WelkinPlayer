@@ -22,7 +22,7 @@ import { useProfileStore } from "../core/profileStore";
 import { useSourcesStore } from "../sources/sourcesStore";
 import { useCacheStore } from "../download/cacheStore";
 import { registerBackHandler } from "../core/backStack";
-import { useRailBudget } from "../core/railBudget";
+import { useRailBudget, useRecRail } from "../core/railBudget";
 import SettingsRow from "./SettingsRow.vue";
 import SourcesSettings from "../sources/SourcesSettings.vue";
 import pkg from "../../package.json";
@@ -59,8 +59,10 @@ const optionRail = ref<HTMLElement | null>(null);
    is the big card (ch × 0.25) and levels two and three are rail cards (cover +
    the same caption slot). A band therefore never changes height when its
    contents change — an empty rail keeps exactly the strip a full one has. */
+const { cardW: heroEdge, measure: measureHero } = useRecRail();
 const { cover: railCover, cardH: railBandH, measure: measureRail } = useRailBudget();
 function measureBands() {
+  measureHero(rootEl.value);
   measureRail(rootEl.value);
 }
 
@@ -668,13 +670,29 @@ onBeforeUnmount(() => {
   background: linear-gradient(155deg, color-mix(in srgb, var(--accent) 26%, transparent), transparent 64%);
 }
 
+.settings-rec-scrim {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 46%;
+  background: linear-gradient(to top, color-mix(in srgb, var(--bg) 88%, transparent), transparent);
+  pointer-events: none;
+}
+
 .settings-cover-icon {
   left: 8%;
   top: 9%;
   color: var(--dim);
 }
 
-.settings-card--current .settings-cover-icon {
+.settings-card--current .settings-rec-scrim {
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 46%;
+  background: linear-gradient(to top, color-mix(in srgb, var(--bg) 88%, transparent), transparent);
+  pointer-events: none;
+}
+
+.settings-cover-icon {
   color: var(--accent);
 }
 
@@ -854,8 +872,8 @@ onBeforeUnmount(() => {
     </section>
 
     <template v-else>
-      <!-- Band 1: every group on one rail of small square covers; tapping the
-           open group again folds it back. -->
+      <!-- Band 1: the categories as large covers, the same card the home page's
+           first band uses. Tapping the open one again folds it back. -->
       <section>
         <div class="home-mb-title home-mt-card flex items-center justify-between">
           <p class="home-section-title truncate font-bold tracking-tight">{{ t("settings.title") }}</p>
@@ -863,36 +881,32 @@ onBeforeUnmount(() => {
         <div
           ref="groupRail"
           class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto"
-          :style="{ height: `${railBandH}px` }"
+          :style="{ height: `${heroEdge}px` }"
         >
           <button
             v-for="group in SETTINGS_GROUPS"
             :key="group.id"
             :data-group="group.id"
             type="button"
-            class="home-rail-card flex shrink-0 flex-col text-left"
-            :style="{ width: `${railCover}px` }"
+            class="home-rec-card ak-clip-tr relative shrink-0 overflow-hidden border text-left"
+            :class="activeGroup === group.id ? 'border-accent settings-card--current' : 'border-line'"
+            :style="{ width: `${heroEdge}px`, height: `${heroEdge}px`, background: 'var(--surface)' }"
             @click="activeGroup === group.id ? closeGroup() : openGroup(group.id)"
           >
-            <div
-              class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border"
-              :class="activeGroup === group.id ? 'border-accent settings-card--current' : 'border-line'"
-              :style="{ height: `${railCover}px`, background: 'var(--surface)' }"
-            >
-              <img
-                v-if="group.id === 'profile' && profile.avatar"
-                :src="profile.avatar"
-                alt=""
-                class="absolute inset-0 h-full w-full object-cover"
-              />
-              <template v-else>
-                <span class="settings-wash"></span>
-                <component :is="group.icon" class="absolute inset-0 m-auto" :size="20" :stroke-width="2" :class="activeGroup === group.id ? 'text-accent' : 'text-dim'" />
-              </template>
-            </div>
-            <div class="home-mt-card w-full min-w-0">
-              <p class="home-card-title truncate font-medium">{{ t(group.titleKey) }}</p>
-              <p class="home-card-artist truncate text-muted">{{ t("settings.rows.settings", { count: GROUP_OPTIONS[group.id] }) }}</p>
+            <img
+              v-if="group.id === 'profile' && profile.avatar"
+              :src="profile.avatar"
+              alt=""
+              class="absolute inset-0 h-full w-full object-cover"
+            />
+            <template v-else>
+              <span class="settings-wash"></span>
+              <component :is="group.icon" class="settings-cover-icon absolute" :size="26" :stroke-width="2" :class="activeGroup === group.id ? 'text-accent' : 'text-dim'" />
+            </template>
+            <span v-if="group.id === 'profile' && profile.avatar" class="settings-rec-scrim"></span>
+            <div class="absolute inset-x-0 bottom-0 px-[7%] pb-[6%]">
+              <p class="home-rec-title truncate font-semibold text-fg">{{ t(group.titleKey) }}</p>
+              <p class="home-rec-artist home-mt-caption truncate text-muted">{{ t("settings.rows.settings", { count: GROUP_OPTIONS[group.id] }) }}</p>
             </div>
           </button>
         </div>
