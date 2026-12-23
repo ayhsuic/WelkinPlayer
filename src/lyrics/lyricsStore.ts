@@ -33,6 +33,8 @@ export interface LyricTrackInfo {
 
 const CLASSIC_KEY = "welkin-lyrics-classic";
 const BLUR_KEY = "welkin-lyrics-blur";
+/** Whether the cover wall shows the playing song's lyrics over the card. */
+const WALL_KEY = "welkin-lyrics-wall";
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
   const numeric = Number(value);
@@ -82,6 +84,8 @@ function loadSettings(key: string, fallback: LyricDisplaySettings): LyricDisplay
 export const useLyricsStore = defineStore("lyrics", () => {
   /** Blur the enlarged cover behind the full-screen player. */
   const backgroundBlur = ref(localStorage.getItem(BLUR_KEY) !== "0");
+  /** Wall lyrics layer; long-pressing the card's note button flips this. */
+  const wallLyrics = ref(localStorage.getItem(WALL_KEY) !== "0");
 
   // Migrate the pre-split keys into the new per-mode defaults on first load.
   const legacySize = readLegacySetting("welkin-lyrics-size", 16, 48);
@@ -123,6 +127,7 @@ export const useLyricsStore = defineStore("lyrics", () => {
 
   watch(classic, (value) => localStorage.setItem(CLASSIC_KEY, JSON.stringify(value)), { deep: true });
   watch(backgroundBlur, (value) => localStorage.setItem(BLUR_KEY, value ? "1" : "0"));
+  watch(wallLyrics, (value) => localStorage.setItem(WALL_KEY, value ? "1" : "0"));
 
   function setTranslate(next: boolean) {
     display.value.translate = next;
@@ -301,6 +306,7 @@ export const useLyricsStore = defineStore("lyrics", () => {
   return {
     translate: computed(() => display.value.translate),
     backgroundBlur,
+    wallLyrics,
     classic,
     display,
     status,

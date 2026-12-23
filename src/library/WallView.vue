@@ -142,8 +142,11 @@ const isCardCurrent = computed(() => Boolean(cardTrack.value && current.value &&
  */
 const lyricsVisible = ref(true);
 
-/** Lyrics are on only when the card holds the playing song and it is actually playing. */
-const lyricsActive = computed(() => isCardCurrent.value && lyricsVisible.value && player.isPlaying);
+/** Lyrics are on only when the wall switch is on, the card holds the playing
+ * song and it is actually playing. */
+const lyricsActive = computed(
+  () => lyrics.wallLyrics && isCardCurrent.value && lyricsVisible.value && player.isPlaying,
+);
 
 /** One parsed line flattened to plain text; "" outside the lyric range. */
 function lineText(index: number): string {
@@ -539,7 +542,38 @@ function onLyricsTap() {
   lyricsVisible.value = false;
 }
 
+/**
+ * Long-press on the note button flips the wall's lyric layer on or off and
+ * remembers it; a plain tap still opens the lyric sheet. The 550 ms threshold
+ * keeps ordinary taps from toggling by accident.
+ */
+const NOTE_HOLD_MS = 550;
+let noteHoldTimer: number | undefined;
+/** Set when a long press fired, so the following click does not also open the sheet. */
+let noteHoldFired = false;
+
+function onNoteDown(event: PointerEvent) {
+  if (event.button !== 0 && event.pointerType === "mouse") return;
+  noteHoldFired = false;
+  window.clearTimeout(noteHoldTimer);
+  noteHoldTimer = window.setTimeout(() => {
+    noteHoldFired = true;
+    const next = !lyrics.wallLyrics;
+    lyrics.wallLyrics = next;
+    lyricsVisible.value = next;
+  }, NOTE_HOLD_MS);
+}
+
+function onNoteUp() {
+  window.clearTimeout(noteHoldTimer);
+}
+
 function openCardLyrics() {
+  window.clearTimeout(noteHoldTimer);
+  if (noteHoldFired) {
+    noteHoldFired = false;
+    return;
+  }
   const track = cardTrack.value;
   if (!track) return;
   // The lyric sheet shows the playing song, so open it on what the card holds.
@@ -727,6 +761,10 @@ defineExpose({ focusCurrent, focusFirst });
             class="wall-card-action wall-card-action--lyrics"
             :style="cardTrack?.color ? { color: cardTrack.color } : undefined"
             aria-label="Lyrics"
+            @pointerdown.stop="onNoteDown"
+            @pointerup.stop="onNoteUp"
+            @pointercancel.stop="onNoteUp"
+            @pointerleave.stop="onNoteUp"
             @click.stop="openCardLyrics()"
           >
             <Music2 :size="18" />
