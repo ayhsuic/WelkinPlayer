@@ -19,13 +19,10 @@ import type { GroupId, SettingEntry } from "./settingsSchema";
 import { useProfileStore } from "../core/profileStore";
 import { useSourcesStore } from "../sources/sourcesStore";
 import { useCacheStore } from "../download/cacheStore";
-import { useLyricsStore } from "../lyrics/lyricsStore";
-import { useSystemFonts } from "../core/fonts";
 import { registerBackHandler } from "../core/backStack";
 import { useRailBudget, useRecRail } from "../core/railBudget";
 import SettingsRow from "./SettingsRow.vue";
 import SourcesSettings from "../sources/SourcesSettings.vue";
-import LyricDisplayControls from "../lyrics/LyricDisplayControls.vue";
 import pkg from "../../package.json";
 
 /**
@@ -47,8 +44,6 @@ const { t, locale } = useI18n();
 const profile = useProfileStore();
 const sources = useSourcesStore();
 const cache = useCacheStore();
-const lyrics = useLyricsStore();
-const { allFonts } = useSystemFonts();
 
 /** Public release codename (e.g. Lyra); shown on the root cover and in About. */
 const appCodename = pkg.codename ?? pkg.version;
@@ -87,7 +82,7 @@ const SHOW_ROOT_CRUMB = false;
 const trailLabels = computed<string[]>(() => (activeGroupMeta.value ? [t(activeGroupMeta.value.titleKey)] : []));
 
 /** Deep editors that need more than a tap; one open at a time. */
-type Expanded = "nickname" | "cacheDir" | "prefetch" | "concurrent" | "sources" | "display" | null;
+type Expanded = "nickname" | "cacheDir" | "prefetch" | "concurrent" | "sources" | null;
 const expanded = ref<Expanded>(null);
 
 function openGroup(id: GroupId) {
@@ -496,25 +491,6 @@ const options = computed<Tile[]>(() => {
           run: () => {},
         },
       ];
-    case "lyricDisplay":
-      return [
-        {
-          key: "lyrics.blur",
-          label: t("settings.lyrics.blur"),
-          value: yesNo(lyrics.backgroundBlur),
-          icon: Search,
-          selected: lyrics.backgroundBlur,
-          run: () => { lyrics.backgroundBlur = !lyrics.backgroundBlur; },
-        },
-        {
-          key: "lyrics.classic",
-          label: t("settings.lyrics.classicTitle"),
-          value: t("settings.options.presets"),
-          icon: Search,
-          selected: expanded.value === "display",
-          run: () => { expanded.value = expanded.value === "display" ? null : "display"; },
-        },
-      ];
     default:
       return [];
   }
@@ -919,10 +895,6 @@ onBeforeUnmount(() => {
                and a password field per source. -->
           <SourcesSettings v-else-if="expanded === 'sources'" />
 
-          <div v-else-if="expanded === 'display'" class="settings-block">
-            <span class="settings-block__label">{{ t("settings.lyrics.classicTitle") }}</span>
-            <LyricDisplayControls v-model="lyrics.classic" :available-fonts="allFonts" show-spacing show-ruby />
-          </div>
         </div>
       </section>
     </template>

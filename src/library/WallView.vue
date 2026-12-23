@@ -759,6 +759,7 @@ defineExpose({ focusCurrent, focusFirst });
           <button
             type="button"
             class="wall-card-action wall-card-action--lyrics"
+            :class="{ 'is-off': !lyrics.wallLyrics }"
             :style="cardTrack?.color ? { color: cardTrack.color } : undefined"
             aria-label="Lyrics"
             @pointerdown.stop="onNoteDown"
@@ -987,6 +988,20 @@ button.wall-card-meta {
   right: 16px;
   z-index: 3;
   pointer-events: auto;
+}
+
+/* Wall lyrics switched off: strike the note out instead of hiding the entry. */
+.wall-card-action--lyrics.is-off::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 26px;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.55);
+  transform: rotate(-45deg);
 }
 
 .wall-card-center {
