@@ -39,6 +39,8 @@
   --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
   /* Unified clipped-corner size shared by the seekbar, switcher, tab bar and card button. */
   --cut: 12px;
+  /* Smaller sibling for control chips that are too short for the 12px cut. */
+  --cut-sm: 8px;
   /* Height budget base: portrait = viewport height, landscape = long edge.
      Overridden per container from the injected --ch variable. */
   --ch: 100vh;

@@ -4,13 +4,16 @@
 -->
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { ListMusic, Repeat1, Shuffle } from "@lucide/vue";
 import { usePlayerStore, type PlayMode } from "./playerStore";
 import { seekPercent } from "./audio";
 import { percent } from "../core/format";
 import { i18n } from "../core/i18n";
+import { useI18n } from "vue-i18n";
 import { pushToast } from "../core/toast";
+import { useLyricsStore } from "../lyrics/lyricsStore";
+import { cssFontFamily, useSystemFonts } from "../core/fonts";
 
 /**
  * Mobile transport strip, modelled on the lmusic seekbar:
@@ -27,7 +30,37 @@ import { pushToast } from "../core/toast";
  * Desktop keeps the full `PlayerBar`; this strip is mobile-only.
  */
 const emit = defineEmits<{ sheet: [] }>();
+const props = defineProps<{ lyric?: boolean }>();
+const { t } = useI18n();
 const player = usePlayerStore();
+
+/* ------------------------------------------------------- lyric controls */
+
+/**
+ * Three lyric switches ride directly under the bar, on the lyric page only:
+ * translation layer, blurred cover background, and the lyric typeface. They
+ * used to live in Settings; the player owns them now because they only ever
+ * change what this page looks like.
+ */
+const lyrics = useLyricsStore();
+const { allFonts } = useSystemFonts();
+/** Font list popup, opened from the third chip. */
+const fontOpen = ref(false);
+/** First family of the current stack, i.e. what the lyrics actually use. */
+const currentFont = computed(() => lyrics.classic.fontFamilies[0] ?? "");
+
+/** Short chip caption: the chosen family, or a generic label when unset. */
+const fontLabel = computed(() => {
+  const family = currentFont.value.replace(/\s*Variable$/i, "").trim();
+  return family || i18n.global.t("controls.fontDefault");
+});
+
+function pickFont(family: string) {
+  // One family is enough: it replaces the whole stack instead of stacking up,
+  // so tapping around the list always lands on exactly what the chip shows.
+  lyrics.classic.fontFamilies = family ? [family] : [];
+  fontOpen.value = false;
+}
 
 /* ------------------------------------------------------------- seek bar */
 
@@ -129,6 +162,9 @@ function onBarDown(event: PointerEvent) {
   pointerSeeking = true;
   dragMoved = false;
   switching.value = false;
+  // Any touch on the bar dismisses the font list, so a stray seek never fights
+  // with an open popup.
+  fontOpen.value = false;
   // Reset the swipe-up tracker so a stale axis from a previous gesture cannot
   // open the drawer mid-tap or seek.
   tracking = false;
@@ -291,7 +327,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <footer ref="root" class="transport no-scrollbar" role="group" aria-label="Playback controls">
+  <footer ref="root" class="transport no-scrollbar" :class="{ 'is-font-open': fontOpen }" role="group" aria-label="Playback controls">
     <div
       ref="bar"
       class="seekbar"
@@ -330,10 +366,108 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
+    <div v-if="props.lyric" class="lyric-tools">
+      <div v-if="fontOpen" class="font-pop">
+        <button type="button" class="font-item" :class="{ 'is-on': !currentFont }" @click="pickFont('')">
+          {{ t("controls.fontDefault") }}
+        </button>
+        <button v-for="family in allFonts" :key="family" type="button" class="font-item" :class="{ 'is-on': family === currentFont }" :style="{ fontFamily: cssFontFamily([family]) }" @click="pickFont(family)">
+          {{ family }}
+        </button>
+      </div>
+      <div class="lyric-tool-row">
+        <button type="button" class="lyric-tool" :class="{ 'is-on': lyrics.classic.translate }" :aria-pressed="lyrics.classic.translate" @click="lyrics.classic.translate = !lyrics.classic.translate">
+          {{ t("controls.translate") }}
+        </button>
+        <button type="button" class="lyric-tool" :class="{ 'is-on': lyrics.backgroundBlur }" :aria-pressed="lyrics.backgroundBlur" @click="lyrics.backgroundBlur = !lyrics.backgroundBlur">
+          {{ t("controls.blur") }}
+        </button>
+        <button type="button" class="lyric-tool lyric-tool--font" :class="{ 'is-on': fontOpen || !!currentFont }" :aria-expanded="fontOpen" :aria-label="t('controls.font')" @click="fontOpen = !fontOpen">
+          <span class="lyric-tool__text">{{ fontLabel }}</span>
+        </button>
+      </div>
+    </div>
   </footer>
 </template>
 
 <style scoped>
+/* ---- lyric switches under the bar (lyric page only) --------------------- */
+
+.lyric-tools {
+  position: relative;
+  margin-top: 6px;
+}
+
+.lyric-tool-row {
+  display: flex;
+  gap: 6px;
+}
+
+.lyric-tool {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  padding: 0 8px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--line) 35%, transparent);
+  clip-path: polygon(0 0, calc(100% - var(--cut-sm)) 0, 100% var(--cut-sm), 100% 100%, var(--cut-sm) 100%, 0 calc(100% - var(--cut-sm)));
+  transition: color 160ms ease, background-color 160ms ease;
+}
+
+.lyric-tool.is-on {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.lyric-tool__text {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Named families are wider than the chip: shrink them one notch. */
+.lyric-tool--font .lyric-tool__text {
+  font-size: 10px;
+}
+
+.font-pop {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  max-height: 38vh;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  padding: 4px;
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(8px);
+  z-index: 2;
+}
+
+.font-item {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.font-item.is-on {
+  color: var(--accent);
+}
+
 .transport {
   position: fixed;
   left: 50%;
@@ -345,6 +479,12 @@ onBeforeUnmount(() => {
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
+}
+
+/* The strip blocks panning for its own gestures; while the font list is open it
+   has to hand vertical scrolling back to the list. */
+.transport.is-font-open {
+  touch-action: pan-y;
 }
 
 .seekbar {
