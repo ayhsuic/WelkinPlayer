@@ -1149,8 +1149,10 @@ function onSlotBCard(card: ShellCard) {
 
       <!-- Index mode: three in-place slots (A wall / B artists-years / C genres-tracks). -->
       <template v-else>
-        <!-- Slot A: playlist/album chooser wall; stays live under any condition. -->
-        <section class="home-mt-section">
+        <!-- Slot A: playlist/album chooser wall; stays live under any condition.
+             The first band under the header takes the 9.6 top gap, the same one
+             the overview's first band uses, so the page never jumps on switch. -->
+        <section>
           <div class="home-mb-title home-mt-card flex items-center justify-between">
             <div class="flex gap-3">
               <button
@@ -1322,7 +1324,7 @@ function onSlotBCard(card: ShellCard) {
               </template>
             </Virtualizer>
           </div>
-          <div v-else class="home-pb-rail flex">
+          <div v-else class="home-pb-rail flex" :style="{ height: `${railCardH}px` }">
             <div class="home-rail-card flex shrink-0 flex-col" :style="{ width: `${railCardW}px` }">
               <div class="home-card-cover ak-clip-tr relative aspect-square overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
                 <span class="home-card-initial absolute inset-0 grid place-items-center font-black text-dim">♪</span>
