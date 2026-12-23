@@ -45,7 +45,7 @@ $ references
 $ features
 
   source     多个 WebDAV 与本地文件夹，指定其一作为云端同步位置
-  lyrics     AMLL 逐字渲染；在线按 AMLL、网易云、QQ 顺序取词，本地同名词幕优先
+  lyrics     AMLL 逐字渲染；只用本地同名词幕与本地缓存，不联网取词
   library    元数据与封面读取、本地编辑、在线刮削、收藏、歌单、播放统计与排名
   playback   Symphonia 解码，cpal 经 AAudio/Oboe 输出；边下边播、精准 seek、预取与手动缓存
   media      Android MediaSession 媒体控制

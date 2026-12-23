@@ -27,11 +27,8 @@ export interface LyricDisplaySettings {
   fontFamilies: string[];
 }
 
-/** Where a lyric provider may be selected on the settings page. */
+/** Origin tag a lyric file may carry (legacy online-sourced lyrics keep theirs). */
 export type LyricProvider = "qq" | "local" | "netease" | "amll";
-
-/** All lyric providers in their default priority order (highest first). */
-export const LYRIC_PROVIDERS: LyricProvider[] = ["local", "amll", "qq", "netease"];
 
 export const DEFAULT_CLASSIC_DISPLAY: LyricDisplaySettings = {
   lineSize: 38,
@@ -43,22 +40,3 @@ export const DEFAULT_CLASSIC_DISPLAY: LyricDisplaySettings = {
   fontFamilies: [],
 };
 
-/** Fold a stored provider list into the canonical set, dropping duplicates. */
-export function normalizeLyricProviders(value: unknown, fallback: LyricProvider[] = LYRIC_PROVIDERS): LyricProvider[] {
-  if (!Array.isArray(value)) return [...fallback];
-  const seen = new Set<LyricProvider>();
-  const result: LyricProvider[] = [];
-  for (const item of value) {
-    if (typeof item === "string" && (LYRIC_PROVIDERS as string[]).includes(item)) {
-      const provider = item as LyricProvider;
-      if (!seen.has(provider)) {
-        seen.add(provider);
-        result.push(provider);
-      }
-    }
-  }
-  for (const provider of LYRIC_PROVIDERS) {
-    if (!seen.has(provider)) result.push(provider);
-  }
-  return result.length > 0 ? result : [...fallback];
-}

@@ -6,22 +6,12 @@
 import { computed, ref, watch } from "vue";
 import { defineStore } from "pinia";
 import { detectFormat, findActiveLyricIndices, parseLyric, pickPrimaryIndex } from "lyric-kit";
-import { invoke, toAppError } from "../core/api";
-import {
-  DEFAULT_CLASSIC_DISPLAY,
-  LYRIC_PROVIDERS,
-  normalizeLyricProviders,
-} from "../core/preferences";
+import { invoke } from "../core/api";
+import { DEFAULT_CLASSIC_DISPLAY } from "../core/preferences";
 import type { LyricDisplaySettings, LyricProvider } from "../core/preferences";
-import { readLyricSource, tagLyric } from "./lyricTag";
+import { readLyricSource } from "./lyricTag";
 import { applyLyricOffset, readLyricOffset } from "./lyricOffset";
 import { narrowFullWidthDigits } from "./lyricWidth";
-import {
-  LyricResolver,
-  lyricFromAmll,
-  lyricFromNetease,
-  lyricFromQqBest,
-} from "./lyricSources";
 import { lyricLog, since } from "./lyricLog";
 import { trackKey } from "../sources/sources";
 import { useProfileStore } from "../core/profileStore";
@@ -32,7 +22,7 @@ export type LyricLine = ReturnType<typeof parseLyric>["lines"][number];
 
 export type { LyricDisplaySettings, LyricProvider };
 
-/** Minimal track descriptor passed to the loader (title/artist drive online lookup). */
+/** Minimal track descriptor passed to the loader. */
 export interface LyricTrackInfo {
   path?: string;
   sourceId?: string;
@@ -42,8 +32,6 @@ export interface LyricTrackInfo {
 }
 
 const CLASSIC_KEY = "welkin-lyrics-classic";
-const ENABLED_KEY = "welkin-lyrics-enabled";
-const PROVIDERS_KEY = "welkin-lyrics-providers";
 const BLUR_KEY = "welkin-lyrics-blur";
 
 function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
@@ -91,20 +79,7 @@ function loadSettings(key: string, fallback: LyricDisplaySettings): LyricDisplay
   }
 }
 
-/** Load the stored provider order, tolerating bad JSON. */
-function loadProviders(): LyricProvider[] {
-  const stored = localStorage.getItem(PROVIDERS_KEY);
-  if (!stored) return normalizeLyricProviders(undefined);
-  try {
-    return normalizeLyricProviders(JSON.parse(stored));
-  } catch {
-    return normalizeLyricProviders(undefined);
-  }
-}
-
 export const useLyricsStore = defineStore("lyrics", () => {
-  const enabled = ref(localStorage.getItem(ENABLED_KEY) !== "0");
-  const providers = ref<LyricProvider[]>(loadProviders());
   /** Blur the enlarged cover behind the full-screen player. */
   const backgroundBlur = ref(localStorage.getItem(BLUR_KEY) !== "0");
 
@@ -130,8 +105,8 @@ export const useLyricsStore = defineStore("lyrics", () => {
   const activeIndices = ref<number[]>([]);
   /** Whether the track currently loaded has its lyrics disabled per-track. */
   const disabled = ref(false);
-  /** Provider that supplied the currently loaded lyrics (null when unknown). */
-  const source = ref<LyricProvider | null>(null);
+  /** Origin tag of the loaded lyrics (null when unknown). */
+  const source = ref<string | null>(null);
   /** Detected format of the loaded lyrics (`ttml` / `qrc` / `lrc` / …). */
   const sourceFormat = ref("");
   /** Guards against out-of-order lyric loads when switching tracks quickly. */
@@ -140,26 +115,14 @@ export const useLyricsStore = defineStore("lyrics", () => {
   const activeKey = ref("");
 
   const hasLyrics = computed(() => lines.value.length > 0);
-  /** True when lyrics are intentionally off (global switch or this track), so
-   * renderers should show nothing rather than a "no lyrics" message. */
-  const suppressed = computed(() => !enabled.value || disabled.value);
+  /** True when the track opts out of lyrics, so renderers should show nothing
+   * rather than a "no lyrics" message. */
+  const suppressed = computed(() => disabled.value);
   /** Typography for the standard lyrics renderer. */
   const display = computed(() => classic.value);
 
   watch(classic, (value) => localStorage.setItem(CLASSIC_KEY, JSON.stringify(value)), { deep: true });
   watch(backgroundBlur, (value) => localStorage.setItem(BLUR_KEY, value ? "1" : "0"));
-  watch(enabled, (value) => localStorage.setItem(ENABLED_KEY, value ? "1" : "0"));
-  watch(providers, (value) => localStorage.setItem(PROVIDERS_KEY, JSON.stringify(value)), { deep: true });
-
-  function setEnabled(next: boolean) {
-    enabled.value = next;
-    if (!next) reset();
-  }
-
-  function setProviders(next: LyricProvider[]) {
-    providers.value = normalizeLyricProviders(next);
-    reset();
-  }
 
   function setTranslate(next: boolean) {
     display.value.translate = next;
@@ -174,14 +137,9 @@ export const useLyricsStore = defineStore("lyrics", () => {
   }
 
   /**
-   * Fetch lyrics for a track by walking the provider order and using the first
-   * one that returns parsable content. The cached copy (from any provider) is
-   * shown immediately while the lookup runs.
-   *
-   * `local` reads the same-named `.lrc` sidecar from WebDAV; every online hit
-   * is written to the local cache and uploaded back to WebDAV as that sidecar,
-   * so later plays resolve straight from `local`. AMLL is queried by the
-   * NetEase/QQ platform ids resolved from one shared title/artist search.
+   * Load lyrics for a track from local material only: the WebDAV `.lrc` sidecar
+   * of the same name first, then the copy cached on the device. There is no
+   * online lookup — lyrics are whatever the user already has.
    */
   async function loadForTrack(track: LyricTrackInfo | undefined, force = false) {
     const key = trackKey(track ?? undefined);
@@ -202,106 +160,47 @@ export const useLyricsStore = defineStore("lyrics", () => {
     const trackSourceId = track?.sourceId;
     const isDisabled = key ? useProfileStore().isLyricsDisabled(key) : false;
     disabled.value = isDisabled;
-    if (!path || !enabled.value || isDisabled) {
-      lyricLog("info", "skip load", { path, enabled: enabled.value, disabled: isDisabled });
+    if (!path || isDisabled) {
+      lyricLog("info", "skip load", { path, disabled: isDisabled });
       return;
     }
 
     const token = ++loadToken;
     const started = performance.now();
     status.value = "loading";
-    lyricLog("info", "load start", {
-      path,
-      title: track?.title,
-      artist: track?.artist,
-      providers: [...providers.value],
-    });
+    lyricLog("info", "load start", { path, title: track?.title, artist: track?.artist });
 
-    // 1. Show the locally cached lyrics immediately (no network needed).
-    let shown = false;
+    // 1. The same-named sidecar is what the user curated, so it wins.
+    try {
+      const sidecar = await readLocalLyrics(path, trackSourceId);
+      if (token !== loadToken) return;
+      if (sidecar && applyContent(sidecar)) {
+        rememberSource(sidecar);
+        lyricLog("info", "sidecar hit", `${sidecar.length} chars, ${since(started)}`);
+        return;
+      }
+    } catch (error) {
+      if (token !== loadToken) return;
+      lyricLog("warn", "sidecar read failed", error);
+    }
+
+    // 2. Fall back to the copy already cached on this device.
     try {
       const cached = await invoke<string | null>("get_cached_lyrics", { sourceId: trackSourceId, path });
       if (token !== loadToken) return;
-      if (cached) {
-        shown = applyContent(cached);
-        if (shown) rememberSource(cached);
-        lyricLog("info", "cache hit", `${cached.length} chars`);
-      } else {
-        lyricLog("info", "cache miss");
+      if (cached && applyContent(cached)) {
+        rememberSource(cached);
+        lyricLog("info", "cache hit", `${cached.length} chars, ${since(started)}`);
+        return;
       }
     } catch (error) {
+      if (token !== loadToken) return;
       lyricLog("warn", "cache read failed", error);
     }
 
-    // 2. Walk the provider order; the first hit wins and is persisted.
-    const query = {
-      title: (track?.title ?? "").trim(),
-      artist: (track?.artist ?? "").trim(),
-      album: (track?.album ?? "").trim(),
-    };
-    const resolver = new LyricResolver(query);
-
-    let lastError = "";
-    for (const provider of providers.value) {
-      if (token !== loadToken) return;
-      lyricLog("info", `try provider: ${provider}`);
-      try {
-        let content: string | null = null;
-        let sourceId: string | undefined;
-        if (provider === "local") {
-          content = await readLocalLyrics(path, trackSourceId);
-        } else if (provider === "amll") {
-          await resolver.netease();
-          await resolver.qq();
-          const hit = await lyricFromAmll(resolver.cached, query);
-          if (hit) {
-            content = hit.content;
-            sourceId = hit.sourceId;
-          }
-        } else if (provider === "netease") {
-          const ids = await resolver.netease();
-          if (ids.netease) {
-            content = await lyricFromNetease(ids.netease);
-            sourceId = `ncm/${ids.netease}`;
-          }
-        } else if (provider === "qq") {
-          const hit = await lyricFromQqBest(await resolver.qq());
-          if (hit) {
-            content = hit.content;
-            sourceId = hit.sourceId;
-          }
-        }
-        if (token !== loadToken) return;
-        if (content && applyContent(content)) {
-          rememberSource(content, provider);
-          lyricLog(
-            "info",
-            `provider ${provider} hit`,
-            `${content.length} chars, ${lines.value.length} lines, format=${
-              sourceFormat.value || "?"
-            } (${since(started)})`,
-          );
-          // Online lyrics are tagged, cached and mirrored to WebDAV; a `local`
-          // hit is already the sidecar itself.
-          if (provider !== "local") void persistLyrics(path, trackSourceId, content, provider, sourceId);
-          return;
-        }
-        lyricLog("info", `provider ${provider} miss (unparsable or empty)`);
-      } catch (error) {
-        if (token !== loadToken) return;
-        lastError = toAppError(error).code;
-        lyricLog("error", `provider ${provider} failed`, error);
-      }
-    }
-
     if (token !== loadToken) return;
-    // A cached copy is still a valid result even if the network lookup failed.
-    if (!shown) {
-      lyricLog("error", "no lyrics found", `${lastError || "empty"} (${since(started)})`);
-      fail(lastError || "empty");
-    } else {
-      lyricLog("warn", "no provider hit; keeping the cached copy", since(started));
-    }
+    lyricLog("info", "no lyrics found", since(started));
+    fail("empty");
   }
 
   /** Read the same-named `.lrc` sidecar from the track's source. */
@@ -321,58 +220,10 @@ export const useLyricsStore = defineStore("lyrics", () => {
     }
   }
 
-  /**
-   * Tag the lyric with its origin, cache it locally and mirror it to WebDAV as
-   * a same-named sidecar; failures are non-fatal.
-   */
-  async function persistLyrics(
-    path: string,
-    trackSourceId: string | undefined,
-    content: string,
-    provider: LyricProvider,
-    sourceId?: string,
-  ) {
-    // Stored copies get the half-width form too, so a later cache hit (or the
-    // WebDAV sidecar) is already clean and the editor never sees １６４ again.
-    const tagged = tagLyric(narrowFullWidthDigits(content), { source: provider, sourceId });
-    try {
-      const result = await invoke<{ uploaded: boolean; uploadError: string | null }>(
-        "save_track_lyrics",
-        { sourceId: trackSourceId, path, content: tagged },
-      );
-      if (result.uploadError) {
-        lyricLog(
-          "warn",
-          `persisted from ${provider}`,
-          `${tagged.length} chars -> local cache only (WebDAV: ${result.uploadError})`,
-        );
-      } else if (!result.uploaded) {
-        lyricLog(
-          "info",
-          `persisted from ${provider}`,
-          `${tagged.length} chars -> local cache only (WebDAV not configured)`,
-        );
-      } else {
-        lyricLog(
-          "info",
-          `persisted from ${provider}`,
-          `${tagged.length} chars -> local cache + WebDAV sidecar`,
-        );
-      }
-    } catch (error) {
-      lyricLog("error", `persist failed from ${provider}`, error);
-    }
-  }
-
-  function isProvider(value: string | null | undefined): value is LyricProvider {
-    return typeof value === "string" && (LYRIC_PROVIDERS as string[]).includes(value);
-  }
-
-  /** Remember where the loaded lyrics came from (tagged file first, provider as fallback). */
-  function rememberSource(content: string, provider?: LyricProvider) {
+  /** Remember where the loaded lyrics came from (whatever origin tag the file carries). */
+  function rememberSource(content: string) {
     sourceFormat.value = detectFormat(content);
-    const tagged = readLyricSource(content);
-    source.value = isProvider(tagged?.source) ? tagged.source : provider ?? null;
+    source.value = readLyricSource(content)?.source?.trim().toLowerCase() || "local";
   }
 
   /** Parse lyric text and load it; returns false when there are no lines. */
@@ -448,8 +299,6 @@ export const useLyricsStore = defineStore("lyrics", () => {
   }
 
   return {
-    enabled,
-    providers,
     translate: computed(() => display.value.translate),
     backgroundBlur,
     classic,
@@ -464,8 +313,6 @@ export const useLyricsStore = defineStore("lyrics", () => {
     hasLyrics,
     suppressed,
     disabled,
-    setEnabled,
-    setProviders,
     setTranslate,
     load,
     loadForTrack,

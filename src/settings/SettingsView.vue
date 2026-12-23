@@ -21,12 +21,10 @@ import { useSourcesStore } from "../sources/sourcesStore";
 import { useCacheStore } from "../download/cacheStore";
 import { useLyricsStore } from "../lyrics/lyricsStore";
 import { useSystemFonts } from "../core/fonts";
-import type { LyricProvider } from "../core/preferences";
 import { registerBackHandler } from "../core/backStack";
 import { useRailBudget, useRecRail } from "../core/railBudget";
 import SettingsRow from "./SettingsRow.vue";
 import SourcesSettings from "../sources/SourcesSettings.vue";
-import LyricProviderOrder from "../lyrics/LyricProviderOrder.vue";
 import LyricDisplayControls from "../lyrics/LyricDisplayControls.vue";
 import pkg from "../../package.json";
 
@@ -39,7 +37,7 @@ import pkg from "../../package.json";
  *   3. `子集`   the open group's options, one square cover each
  *
  * A cover that needs text input (nickname, cache directory, pre-buffer seconds)
- * or a deep editor (sources, lyric providers, lyric display) opens a single
+ * or a deep editor (sources, lyric display) opens a single
  * block below its rail; everything else is settled by the tap itself.
  */
 const theme = defineModel<Theme>("theme", { required: true });
@@ -89,7 +87,7 @@ const SHOW_ROOT_CRUMB = false;
 const trailLabels = computed<string[]>(() => (activeGroupMeta.value ? [t(activeGroupMeta.value.titleKey)] : []));
 
 /** Deep editors that need more than a tap; one open at a time. */
-type Expanded = "nickname" | "cacheDir" | "prefetch" | "concurrent" | "sources" | "providers" | "display" | null;
+type Expanded = "nickname" | "cacheDir" | "prefetch" | "concurrent" | "sources" | "display" | null;
 const expanded = ref<Expanded>(null);
 
 function openGroup(id: GroupId) {
@@ -330,12 +328,6 @@ async function clearCache() {
 
 /* ------------------------------ lyrics state ------------------------------ */
 
-const onlineProviders = computed(() => lyrics.providers.filter((provider) => provider !== "local"));
-
-function setOnlineProviders(next: LyricProvider[]) {
-  lyrics.setProviders(["local", ...next.filter((provider) => provider !== "local")]);
-}
-
 /* --------------------------------- tiles ---------------------------------- */
 
 /** One square option cover: label under it, value as its caption. */
@@ -502,25 +494,6 @@ const options = computed<Tile[]>(() => {
           value: sources.hasCloudSync ? t("settings.rows.linked") : t("settings.rows.unlinked"),
           icon: Palette,
           run: () => {},
-        },
-      ];
-    case "lyricFetch":
-      return [
-        {
-          key: "lyrics.enabled",
-          label: t("settings.lyrics.enable"),
-          value: yesNo(lyrics.enabled),
-          icon: Search,
-          selected: lyrics.enabled,
-          run: () => { lyrics.enabled = !lyrics.enabled; },
-        },
-        {
-          key: "lyrics.providers",
-          label: t("settings.lyrics.providers"),
-          value: t("settings.options.providers", { count: onlineProviders.value.length }),
-          icon: Search,
-          selected: expanded.value === "providers",
-          run: () => { expanded.value = expanded.value === "providers" ? null : "providers"; },
         },
       ];
     case "lyricDisplay":
@@ -945,12 +918,6 @@ onBeforeUnmount(() => {
           <!-- Sources keeps its editor card: one cover cannot carry a URL, a user
                and a password field per source. -->
           <SourcesSettings v-else-if="expanded === 'sources'" />
-
-          <div v-else-if="expanded === 'providers'" class="settings-block">
-            <span class="settings-block__label">{{ t("settings.lyrics.providers") }}</span>
-            <p class="settings-note">{{ t("settings.lyrics.providersHint") }}</p>
-            <LyricProviderOrder :model-value="onlineProviders" :disabled="!lyrics.enabled" @update:model-value="setOnlineProviders" />
-          </div>
 
           <div v-else-if="expanded === 'display'" class="settings-block">
             <span class="settings-block__label">{{ t("settings.lyrics.classicTitle") }}</span>

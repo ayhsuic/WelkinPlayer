@@ -128,3 +128,15 @@ IPC 现状：注册 102 个命令，前端调用 83 个，其余 19 个是 12 �
 - `cargo check --target aarch64-linux-android`：四轮提交各自 0 error 0 warning
 - `pnpm exec vue-tsc --noEmit`、`pnpm build`：通过
 - Android CI：`ea3f672`（run 48974144780）success；`4db7392` 打包结果见当轮 CI
+
+## 六、追加：删除在线歌词获取（前端主导）
+
+在线取词整条链路移除，歌词只剩「本地同名 `.lrc` 侧车 → 设备缓存」两级来源。
+
+| 侧 | 删除内容 |
+| --- | --- |
+| Rust | `core/compat.rs` 的 `lyric_http_get`（跨域代理）与 `ALLOWED_HOSTS`、`http_client`、UA 常量；`lib.rs` 的注册行 |
+| 前端 | `src/lyrics/lyricSources.ts`（587 行，网易 / QQ / AMLL 三源解析与抓取）、`LyricProviderOrder.vue`、`LyricsSettings.vue`；`lyricsStore` 的来源顺序、`persistLyrics`、全局开关；`LyricsEditorView` 的「下载歌词」面板与自动搜索；`preferences.ts` 的 `LYRIC_PROVIDERS` / `normalizeLyricProviders`；`lyricLink.ts` 的 ID/地址解析 |
+
+保留：`get_cached_lyrics`、`read_track_lyrics`、`save_track_lyrics`（本地落盘与 WebDAV 侧车同步），封面抓取（`neteasecover.rs` / `qqcover.rs`）与在线刮削不受影响。设置页大类由 12 项减为 11 项。
+

@@ -136,7 +136,6 @@ pub fn run() {
             commands::media::probe_track,
             commands::media::read_track_lyrics,
             commands::media::get_cached_lyrics,
-            core::compat::lyric_http_get,
             commands::lyrics::save_track_lyrics,
             commands::media::get_cached_cover,
             commands::media::load_cached_tracks,

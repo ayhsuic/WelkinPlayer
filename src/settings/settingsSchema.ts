@@ -5,7 +5,7 @@
  * needed for it to appear, be searchable and be breadcrumbed.
  */
 import type { Component } from "vue";
-import { CloudDownload, Gauge, HardDrive, HardDriveDownload, Info, Languages, Moon, Palette, RefreshCw, Server, Sun, Type, User } from "@lucide/vue";
+import { Gauge, HardDrive, HardDriveDownload, Info, Languages, Moon, Palette, RefreshCw, Server, Sun, Type, User } from "@lucide/vue";
 
 export type GroupId =
   | "profile"
@@ -18,7 +18,6 @@ export type GroupId =
   | "stream"
   | "sources"
   | "sync"
-  | "lyricFetch"
   | "lyricDisplay";
 
 export interface SettingGroup {
@@ -39,7 +38,6 @@ export const SETTINGS_GROUPS: SettingGroup[] = [
   { id: "stream", titleKey: "settings.groups.stream", icon: Gauge },
   { id: "sources", titleKey: "settings.groups.sources", icon: Server },
   { id: "sync", titleKey: "settings.groups.sync", icon: RefreshCw },
-  { id: "lyricFetch", titleKey: "settings.groups.lyricFetch", icon: CloudDownload },
   { id: "lyricDisplay", titleKey: "settings.groups.lyricDisplay", icon: Type },
 ];
 
@@ -75,8 +73,6 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   { id: "sources.list", group: "sources", labelKey: "settings.sources.title", keywords: ["来源", "webdav", "本地", "文件夹", "source"] },
   { id: "sources.syncTarget", group: "sync", labelKey: "settings.rows.syncTarget", keywords: ["同步位置", "同步目标", "sync target"] },
   { id: "sources.cloud", group: "sync", labelKey: "settings.rows.cloudStatus", keywords: ["云端", "同步状态", "cloud"] },
-  { id: "lyrics.enabled", group: "lyricFetch", labelKey: "settings.lyrics.enable", keywords: ["启用歌词", "歌词开关", "lyrics"] },
-  { id: "lyrics.providers", group: "lyricFetch", labelKey: "settings.lyrics.providers", keywords: ["歌词源", "网易云", "qq", "amll", "provider"] },
   { id: "lyrics.blur", group: "lyricDisplay", labelKey: "settings.lyrics.blur", keywords: ["模糊", "封面背景", "blur"] },
   { id: "lyrics.classic", group: "lyricDisplay", labelKey: "settings.lyrics.classicTitle", keywords: ["字号", "字重", "行距", "字体", "注音", "翻译", "font", "size", "ruby"] },
 ];
@@ -97,6 +93,5 @@ export const GROUP_OPTIONS: Record<GroupId, number> = {
   stream: 3,
   sources: 1,
   sync: 2,
-  lyricFetch: 2,
   lyricDisplay: 2,
 };
