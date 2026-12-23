@@ -22,7 +22,7 @@ import { useProfileStore } from "../core/profileStore";
 import { useSourcesStore } from "../sources/sourcesStore";
 import { useCacheStore } from "../download/cacheStore";
 import { registerBackHandler } from "../core/backStack";
-import { useRailBudget, useRecRail } from "../core/railBudget";
+import { useRailBudget } from "../core/railBudget";
 import SettingsRow from "./SettingsRow.vue";
 import SourcesSettings from "../sources/SourcesSettings.vue";
 import pkg from "../../package.json";
@@ -59,10 +59,8 @@ const optionRail = ref<HTMLElement | null>(null);
    is the big card (ch × 0.25) and levels two and three are rail cards (cover +
    the same caption slot). A band therefore never changes height when its
    contents change — an empty rail keeps exactly the strip a full one has. */
-const { cardW: heroEdge, measure: measureHero } = useRecRail();
 const { cover: railCover, cardH: railBandH, measure: measureRail } = useRailBudget();
 function measureBands() {
-  measureHero(rootEl.value);
   measureRail(rootEl.value);
 }
 
@@ -898,34 +896,11 @@ onBeforeUnmount(() => {
     </section>
 
     <template v-else>
-      <!-- Level 1: one large cover for the page itself. Tapping it drops the
-           open group and returns to the group rail. -->
+      <!-- Band 1: every group on one rail of small square covers; tapping the
+           open group again folds it back. -->
       <section>
         <div class="home-mb-title home-mt-card flex items-center justify-between">
           <p class="home-section-title truncate font-bold tracking-tight">{{ t("settings.title") }}</p>
-        </div>
-        <div class="home-pb-rail flex" :style="{ height: `${heroEdge}px` }">
-          <button
-            type="button"
-            class="home-rec-card ak-clip-tr relative shrink-0 overflow-hidden border text-left"
-            :class="activeGroup ? 'border-line' : 'border-accent settings-card--current'"
-            :style="{ width: `${heroEdge}px`, height: `${heroEdge}px` }"
-            @click="closeGroup"
-          >
-            <span class="settings-wash"></span>
-            <SlidersHorizontal class="settings-cover-icon absolute" :size="26" :stroke-width="2" />
-            <div class="absolute inset-x-0 bottom-0 px-[7%] pb-[6%]">
-              <p class="home-rec-title truncate font-semibold text-fg">{{ t("settings.title") }}</p>
-              <p class="home-rec-artist home-mt-caption truncate text-muted">{{ appCodename }}</p>
-            </div>
-          </button>
-        </div>
-      </section>
-
-      <!-- Level 2: every group on one rail of small square covers. -->
-      <section>
-        <div class="home-mb-title home-mt-section flex items-center justify-between">
-          <p class="home-section-title truncate font-bold tracking-tight">{{ SUBSET_LABEL }}</p>
         </div>
         <div
           ref="groupRail"
@@ -939,7 +914,7 @@ onBeforeUnmount(() => {
             type="button"
             class="home-rail-card flex shrink-0 flex-col text-left"
             :style="{ width: `${railCover}px` }"
-            @click="openGroup(group.id)"
+            @click="activeGroup === group.id ? closeGroup() : openGroup(group.id)"
           >
             <div
               class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border"
