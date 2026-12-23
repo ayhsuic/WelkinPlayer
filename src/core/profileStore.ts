@@ -7,6 +7,7 @@ import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 import { invoke } from "./api";
 import {
+  AVATAR_HISTORY_LIMIT,
   createDefaultProfile,
   createId,
   parseProfile,
@@ -98,6 +99,10 @@ export const useProfileStore = defineStore("profile", () => {
   }
 
   const nickname = computed(() => profile.value.nickname.trim());
+  /** Current avatar data URL, or empty when the user never picked one. */
+  const avatar = computed(() => profile.value.avatar ?? "");
+  /** Past avatars, newest first. */
+  const avatars = computed(() => profile.value.avatars ?? []);
   const playlists = computed(() => profile.value.playlists);
   const favorites = computed(() => profile.value.favorites);
   const disabledLyrics = computed(() => profile.value.disabledLyrics);
@@ -183,6 +188,26 @@ export const useProfileStore = defineStore("profile", () => {
     pending = true;
     window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => void flush(), SAVE_DEBOUNCE_MS);
+  }
+
+  /**
+   * Make `dataUrl` the avatar and push it to the front of the history. The
+   * history is capped so the profile document cannot grow without bound.
+   */
+  function setAvatar(dataUrl: string) {
+    profile.value.avatar = dataUrl;
+    profile.value.avatars = [dataUrl, ...(profile.value.avatars ?? []).filter((item) => item !== dataUrl)].slice(0, AVATAR_HISTORY_LIMIT);
+    touch();
+    scheduleSave();
+  }
+
+  /** Drop one avatar; if it was in use, fall back to the newest survivor. */
+  function removeAvatar(dataUrl: string) {
+    const rest = (profile.value.avatars ?? []).filter((item) => item !== dataUrl);
+    profile.value.avatars = rest;
+    if (profile.value.avatar === dataUrl) profile.value.avatar = rest[0];
+    touch();
+    scheduleSave();
   }
 
   function setNickname(value: string) {
@@ -440,6 +465,8 @@ export const useProfileStore = defineStore("profile", () => {
     revision,
     coverUrls,
     nickname,
+    avatar,
+    avatars,
     playlists,
     favorites,
     disabledLyrics,
@@ -450,6 +477,8 @@ export const useProfileStore = defineStore("profile", () => {
     flush,
     scheduleSave,
     setNickname,
+    setAvatar,
+    removeAvatar,
     recordPlay,
     clearLegacyPlayback,
     isFavorite,

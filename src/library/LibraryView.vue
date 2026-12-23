@@ -822,7 +822,8 @@ function onSlotBCard(card: ShellCard) {
         :title="t('nav.settings')"
         @click="emit('settings')"
       >
-        <span v-if="avatarInitial" class="home-header__initial font-bold leading-none">{{ avatarInitial }}</span>
+        <img v-if="profile.avatar" :src="profile.avatar" alt="" class="h-full w-full object-cover" />
+        <span v-else-if="avatarInitial" class="home-header__initial font-bold leading-none">{{ avatarInitial }}</span>
         <User v-else class="home-header__icon" :size="20" />
       </button>
       <div v-if="mode === 'overview'" class="min-w-0 flex-1">

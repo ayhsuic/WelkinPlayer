@@ -22,7 +22,7 @@ const sources = useSourcesStore();
  * picker disappears and only that kind's sources are listed. Left empty from
  * Settings, where every source is managed together.
  */
-const props = withDefaults(defineProps<{ onlyKind?: SourceKind | null }>(), { onlyKind: null });
+const props = withDefaults(defineProps<{ onlyKind?: SourceKind | null; onlyId?: string | null }>(), { onlyKind: null, onlyId: null });
 const android = isAndroid();
 /** Android needs "all files access" before local folders can be listed. */
 const needsFileAccess = computed(() => android && !sources.fileAccessGranted);
@@ -46,10 +46,11 @@ const newKind = ref<SourceKind>(props.onlyKind ?? "webdav");
 const passwordDrafts = reactive<Record<string, string>>({});
 const status = reactive<Record<string, { testing: boolean; writeTesting: boolean; readOk: boolean; writeOk: boolean }>>({});
 
-/** A scoped editor only ever lists its own kind. */
-const visibleSources = computed(() =>
-  props.onlyKind ? sources.sources.filter((source) => source.kind === props.onlyKind) : sources.sources,
-);
+/** A scoped editor only ever lists its own kind, or the one picked in the rail. */
+const visibleSources = computed(() => {
+  const byKind = props.onlyKind ? sources.sources.filter((source) => source.kind === props.onlyKind) : sources.sources;
+  return props.onlyId ? byKind.filter((source) => source.id === props.onlyId) : byKind;
+});
 
 /** Kind-aware empty hint so a scoped page does not talk about the other kind. */
 const emptyLabel = computed(() =>

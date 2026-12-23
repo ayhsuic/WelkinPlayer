@@ -63,6 +63,13 @@ export interface Profile {
   /** Whether the profile document has been initialized. */
   initialized: boolean;
   nickname: string;
+  /**
+   * Current avatar as a compressed square data URL (roughly 10–25 KB). Kept in
+   * the profile so it travels with the nickname to every device.
+   */
+  avatar?: string;
+  /** Previously used avatars, newest first; the client caps the list. */
+  avatars?: string[];
   /** Remote track path -> number of times playback started. */
   playCounts: Record<string, number>;
   /** Remote track paths the user marked as favorite. */
@@ -88,11 +95,16 @@ export interface Profile {
 
 export const PROFILE_VERSION = 3;
 
+/** How many past avatars the profile keeps around. */
+export const AVATAR_HISTORY_LIMIT = 8;
+
 export function createDefaultProfile(): Profile {
   return {
     version: PROFILE_VERSION,
     initialized: false,
     nickname: "",
+    avatar: undefined,
+    avatars: [],
     playCounts: {},
     favorites: [],
     disabledLyrics: [],
@@ -176,10 +188,19 @@ export function parseProfile(raw: string | null | undefined, fallback: Profile):
       })
     : [];
 
+  const avatars = Array.isArray(data.avatars)
+    ? data.avatars.filter((item): item is string => typeof item === "string" && item.startsWith("data:image/")).slice(0, AVATAR_HISTORY_LIMIT)
+    : [];
+  const avatar = typeof data.avatar === "string" && data.avatar.startsWith("data:image/")
+    ? data.avatar
+    : avatars[0];
+
   return {
     version: PROFILE_VERSION,
     initialized: data.initialized === true,
     nickname: typeof data.nickname === "string" ? data.nickname : fallback.nickname,
+    avatar,
+    avatars: avatar && !avatars.includes(avatar) ? [avatar, ...avatars].slice(0, AVATAR_HISTORY_LIMIT) : avatars,
     playCounts,
     favorites,
     disabledLyrics,

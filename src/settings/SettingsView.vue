@@ -6,7 +6,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Component } from "vue";
-import { Check, ChevronLeft, ChevronRight, HardDrive, Home, Languages, Palette, Search, SlidersHorizontal, Trash2, User } from "@lucide/vue";
+import { Check, ChevronLeft, ChevronRight, Gauge, HardDrive, HardDriveDownload, Home, ImagePlus, Languages, LoaderCircle, Plus, RefreshCw, Search, Server, SlidersHorizontal, Trash2, User, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { invoke } from "../core/api";
 import { formatBytes } from "../core/format";
@@ -15,6 +15,8 @@ import { accents } from "../core/app";
 import type { Accent, MainTab, Theme } from "../core/app";
 import { localeOptions } from "../core/i18n";
 import { GROUP_OPTIONS, SETTINGS_GROUPS, SETTINGS_INDEX, THEME_FACES, findGroup } from "./settingsSchema";
+import { fileToAvatar } from "../core/avatar";
+import type { SourceKind } from "../sources/sources";
 import type { GroupId, SettingEntry } from "./settingsSchema";
 import { useProfileStore } from "../core/profileStore";
 import { useSourcesStore } from "../sources/sourcesStore";
@@ -82,7 +84,7 @@ const SHOW_ROOT_CRUMB = false;
 const trailLabels = computed<string[]>(() => (activeGroupMeta.value ? [t(activeGroupMeta.value.titleKey)] : []));
 
 /** Deep editors that need more than a tap; one open at a time. */
-type Expanded = "nickname" | "cacheDir" | "prefetch" | "concurrent" | "sources" | null;
+type Expanded = "nickname" | "avatar" | "sync" | "cacheDir" | "prefetch" | "concurrent" | "sources" | null;
 const expanded = ref<Expanded>(null);
 
 function openGroup(id: GroupId) {
@@ -335,11 +337,20 @@ interface Tile {
   swatch?: string;
   /** Ink on a filled cover. */
   ink?: string;
+  /** Paint this image over the cover (the avatar tile). */
+  image?: string;
   selected?: boolean;
   run: () => void;
 }
 
 const yesNo = (on: boolean) => t(on ? "settings.options.on" : "settings.options.off");
+
+/** Active kind inside the 来源 group: only one list is on screen at a time. */
+const sourceKind = ref<SourceKind>("webdav");
+const sourcesOfKind = computed(() => sources.sources.filter((item) => item.kind === sourceKind.value));
+const countOfKind = (kind: SourceKind) => sources.sources.filter((item) => item.kind === kind).length;
+/** Source currently open in the editor card under the rail. */
+const selectedSourceId = ref<string | null>(null);
 
 const options = computed<Tile[]>(() => {
   const group = activeGroup.value;
@@ -349,15 +360,35 @@ const options = computed<Tile[]>(() => {
       return [
         {
           key: "profile.nickname",
-          label: profile.profile.nickname.trim() || t("settings.profile.nickname"),
+          label: profile.nickname || t("settings.profile.nickname"),
           value: "",
           icon: User,
           selected: expanded.value === "nickname",
           run: () => { expanded.value = expanded.value === "nickname" ? null : "nickname"; },
         },
+        {
+          key: "profile.avatar",
+          label: t("settings.profile.avatar"),
+          value: profile.avatars.length ? t("settings.options.count", { count: profile.avatars.length }) : t("settings.profile.avatarEmpty"),
+          icon: ImagePlus,
+          image: profile.avatar || undefined,
+          selected: expanded.value === "avatar",
+          run: () => {
+            expanded.value = expanded.value === "avatar" ? null : "avatar";
+            avatarDeleteMode.value = false;
+          },
+        },
+        {
+          key: "profile.sync",
+          label: t("settings.profile.sync"),
+          value: sources.syncSource?.name ?? t("settings.profile.syncLocal"),
+          icon: RefreshCw,
+          selected: expanded.value === "sync",
+          run: () => { expanded.value = expanded.value === "sync" ? null : "sync"; },
+        },
       ];
-    case "theme":
-      return (["light", "dark"] as const).map((id) => ({
+    case "style": {
+      const themes = (["light", "dark"] as const).map((id) => ({
         key: `theme.${id}`,
         label: t(id === "light" ? "theme.light" : "theme.dark"),
         icon: THEME_FACES[id],
@@ -366,8 +397,7 @@ const options = computed<Tile[]>(() => {
         selected: theme.value === id,
         run: () => { theme.value = id; },
       }));
-    case "color":
-      return accents.map((item) => ({
+      const colors = accents.map((item) => ({
         key: `color.${item.id}`,
         label: t(item.key),
         swatch: item.swatch,
@@ -375,21 +405,42 @@ const options = computed<Tile[]>(() => {
         selected: accent.value === item.id,
         run: () => { accent.value = item.id; },
       }));
-    case "language":
-      return localeOptions.map((item) => ({
+      const languages = localeOptions.map((item) => ({
         key: `language.${item.id}`,
         label: t(item.labelKey),
         icon: Languages,
         selected: locale.value === item.id,
         run: () => { locale.value = item.id; },
       }));
-    case "downloads":
+      // One rail holds all three families in the old order: 主题, 颜色, 语言.
+      return [...themes, ...colors, ...languages];
+    }
+    case "sources":
+      return [
+        {
+          key: "sources.webdav",
+          label: t("settings.sources.webdav"),
+          value: t("settings.options.sources", { count: countOfKind("webdav") }),
+          icon: Server,
+          selected: sourceKind.value === "webdav",
+          run: () => { sourceKind.value = "webdav"; expanded.value = "sources"; selectedSourceId.value = null; },
+        },
+        {
+          key: "sources.local",
+          label: t("settings.sources.local"),
+          value: t("settings.options.sources", { count: countOfKind("local") }),
+          icon: HardDrive,
+          selected: sourceKind.value === "local",
+          run: () => { sourceKind.value = "local"; expanded.value = "sources"; selectedSourceId.value = null; },
+        },
+      ];
+    case "storage":
       return [
         {
           key: "downloads.downloading",
           label: t("settings.downloads.downloading"),
           value: t("settings.downloads.desc"),
-          icon: SlidersHorizontal,
+          icon: HardDriveDownload,
           run: () => emit("downloading"),
         },
         {
@@ -406,14 +457,6 @@ const options = computed<Tile[]>(() => {
           selected: expanded.value === "concurrent",
           run: () => { expanded.value = expanded.value === "concurrent" ? null : "concurrent"; },
         },
-      ];
-    case "about":
-      return [
-        { key: "about.version", label: t("settings.about.version"), value: appCodename, icon: SlidersHorizontal, run: () => {} },
-        { key: "about.author", label: t("settings.about.author"), value: t("settings.about.authorName"), icon: User, run: () => {} },
-      ];
-    case "cacheDir":
-      return [
         {
           key: "cache.dir",
           label: t("settings.cache.dir"),
@@ -436,14 +479,11 @@ const options = computed<Tile[]>(() => {
           icon: Trash2,
           run: () => void clearCache(),
         },
-      ];
-    case "stream":
-      return [
         {
           key: "cache.stream",
           label: t("settings.cache.streamEnabled"),
           value: yesNo(streamEnabled.value),
-          icon: SlidersHorizontal,
+          icon: Gauge,
           selected: streamEnabled.value,
           run: () => void toggleStreamEnabled(),
         },
@@ -463,38 +503,105 @@ const options = computed<Tile[]>(() => {
           run: () => { expanded.value = expanded.value === "prefetch" ? null : "prefetch"; },
         },
       ];
-    case "sources":
+    case "about":
       return [
-        {
-          key: "sources.list",
-          label: t("settings.sources.title"),
-          value: t("settings.options.sources", { count: sources.sources.length }),
-          icon: HardDrive,
-          selected: expanded.value === "sources",
-          run: () => { expanded.value = expanded.value === "sources" ? null : "sources"; },
-        },
-      ];
-    case "sync":
-      return [
-        {
-          key: "sources.syncTarget",
-          label: t("settings.rows.syncTarget"),
-          value: sources.sources.find((source) => source.id === sources.syncId)?.name ?? t("settings.rows.syncNone"),
-          icon: Palette,
-          run: () => {},
-        },
-        {
-          key: "sources.cloud",
-          label: t("settings.rows.cloudStatus"),
-          value: sources.hasCloudSync ? t("settings.rows.linked") : t("settings.rows.unlinked"),
-          icon: Palette,
-          run: () => {},
-        },
+        { key: "about.version", label: t("settings.about.version"), value: appCodename, icon: SlidersHorizontal, run: () => {} },
+        { key: "about.author", label: t("settings.about.author"), value: t("settings.about.authorName"), icon: User, run: () => {} },
       ];
     default:
       return [];
   }
 });
+
+/* ------------------------------ avatar editor ------------------------------ */
+
+/** Long-press on the add tile flips the avatar rail into delete mode. */
+const AVATAR_HOLD_MS = 550;
+const avatarDeleteMode = ref(false);
+const avatarInput = ref<HTMLInputElement | null>(null);
+let avatarHoldTimer = 0;
+let avatarHoldFired = false;
+
+function onAvatarAddDown() {
+  avatarHoldFired = false;
+  window.clearTimeout(avatarHoldTimer);
+  avatarHoldTimer = window.setTimeout(() => {
+    avatarHoldFired = true;
+    avatarDeleteMode.value = !avatarDeleteMode.value;
+  }, AVATAR_HOLD_MS);
+}
+
+function onAvatarAddUp() {
+  window.clearTimeout(avatarHoldTimer);
+}
+
+/** Short tap opens the picker; in delete mode it closes the mode instead. */
+function onAvatarAddClick() {
+  if (avatarHoldFired) {
+    avatarHoldFired = false;
+    return;
+  }
+  if (avatarDeleteMode.value) {
+    avatarDeleteMode.value = false;
+    return;
+  }
+  avatarInput.value?.click();
+}
+
+async function onAvatarPicked(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  try {
+    profile.setAvatar(await fileToAvatar(file));
+  } catch (error) {
+    emit("friendlyError", error);
+  }
+}
+
+/** Picking a past avatar makes it current again (and moves it to the front). */
+function selectAvatar(url: string) {
+  if (avatarDeleteMode.value || profile.avatar === url) return;
+  profile.setAvatar(url);
+}
+
+/* ------------------------------- sync editor ------------------------------- */
+
+const syncBusy = ref(false);
+const syncNote = ref("");
+const syncTargetLabel = computed(() => sources.syncSource?.name ?? t("settings.profile.syncLocal"));
+
+/** Push the profile out now, then pull whatever the target holds. */
+async function syncNow() {
+  if (syncBusy.value) return;
+  syncBusy.value = true;
+  try {
+    await profile.flush();
+    await profile.syncRemote();
+    syncNote.value = t("settings.profile.syncDone", { time: new Date().toLocaleTimeString(locale.value, { hour: "2-digit", minute: "2-digit" }) });
+  } catch (error) {
+    syncNote.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    syncBusy.value = false;
+  }
+}
+
+/** Flip between the local mirror and the first WebDAV source. */
+async function toggleSyncTarget() {
+  const cloud = sources.cloudSources[0];
+  const next = cloud && sources.syncId !== cloud.id ? cloud.id : null;
+  await sources.setSyncId(next);
+  await profile.flush();
+  syncNote.value = "";
+}
+
+/** Create an empty source of the active kind and open it for editing. */
+async function addSource() {
+  const created = sources.draft(sourceKind.value);
+  await sources.addSource(created);
+  selectedSourceId.value = created.id;
+}
 
 /* --------------------------------- derived -------------------------------- */
 
@@ -574,6 +681,80 @@ onBeforeUnmount(() => {
 }
 
 /* A single editing block below the option rail: label, control, note. */
+/* ---- avatar / source rail under a group's option band -------------------- */
+
+.settings-avatar-rail {
+  display: flex;
+  gap: calc(var(--cw, 100vw) * 0.03);
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.settings-avatar-cell {
+  display: grid;
+  gap: calc(var(--ch, 100vh) * 0.006);
+  flex: 0 0 auto;
+  justify-items: start;
+}
+
+.settings-avatar-tile {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--dim);
+  clip-path: polygon(0 0, calc(100% - var(--cut-sm, 8px)) 0, 100% var(--cut-sm, 8px), 100% 100%, var(--cut-sm, 8px) 100%, 0 calc(100% - var(--cut-sm, 8px)));
+}
+
+.settings-avatar-tile.is-current {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.settings-avatar-tile--add.is-deleting {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+
+.settings-avatar-tile--pic img {
+  display: block;
+}
+
+.settings-avatar-check {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  color: var(--accent);
+  filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.55));
+}
+
+.settings-avatar-del {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  color: var(--fg);
+  border-left: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.settings-avatar-cap {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: min(calc(var(--cw) * 0.028 * var(--rail-scale, 1)), calc(var(--ch, 100vh) * 0.02 * var(--rail-scale, 1)));
+  color: var(--muted);
+}
+
 .settings-block {
   display: grid;
   gap: calc(var(--ch, 100vh) * 0.009);
@@ -765,8 +946,16 @@ onBeforeUnmount(() => {
               :class="activeGroup === group.id ? 'border-accent settings-card--current' : 'border-line'"
               :style="{ height: `${railCover}px`, background: 'var(--surface)' }"
             >
-              <span class="settings-wash"></span>
-              <component :is="group.icon" class="absolute inset-0 m-auto" :size="20" :stroke-width="2" :class="activeGroup === group.id ? 'text-accent' : 'text-dim'" />
+              <img
+                v-if="group.id === 'profile' && profile.avatar"
+                :src="profile.avatar"
+                alt=""
+                class="absolute inset-0 h-full w-full object-cover"
+              />
+              <template v-else>
+                <span class="settings-wash"></span>
+                <component :is="group.icon" class="absolute inset-0 m-auto" :size="20" :stroke-width="2" :class="activeGroup === group.id ? 'text-accent' : 'text-dim'" />
+              </template>
             </div>
             <div class="home-mt-card w-full min-w-0">
               <p class="home-card-title truncate font-medium">{{ t(group.titleKey) }}</p>
@@ -804,9 +993,10 @@ onBeforeUnmount(() => {
               :class="tile.selected ? 'border-accent settings-card--current' : 'border-line'"
               :style="{ height: `${railCover}px`, backgroundColor: tile.swatch ?? 'var(--surface)' }"
             >
-              <span v-if="!tile.swatch" class="settings-wash"></span>
+              <img v-if="tile.image" :src="tile.image" alt="" class="absolute inset-0 h-full w-full object-cover" />
+              <span v-else-if="!tile.swatch" class="settings-wash"></span>
               <component
-                v-if="tile.icon"
+                v-if="tile.icon && !tile.image"
                 :is="tile.icon"
                 class="absolute inset-0 m-auto"
                 :size="20"
@@ -815,7 +1005,7 @@ onBeforeUnmount(() => {
                 :class="tile.ink ? '' : tile.selected ? 'text-accent' : 'text-dim'"
               />
               <Check
-                v-if="tile.selected"
+                v-if="tile.selected && !tile.image"
                 class="absolute right-[8%] top-[8%]"
                 :size="14"
                 :stroke-width="2.5"
@@ -864,6 +1054,57 @@ onBeforeUnmount(() => {
             <p class="settings-note">{{ t("settings.profile.desc") }}</p>
           </div>
 
+          <!-- Avatar: the add tile doubles as the delete-mode switch (long press). -->
+          <div v-else-if="expanded === 'avatar'" class="settings-block">
+            <input ref="avatarInput" type="file" accept="image/*" class="hidden" @change="onAvatarPicked" />
+            <div class="settings-avatar-rail no-scrollbar">
+              <div class="settings-avatar-cell" :style="{ width: `${railCover}px` }">
+                <button
+                  type="button"
+                  class="settings-avatar-tile settings-avatar-tile--add"
+                  :style="{ width: `${railCover}px`, height: `${railCover}px` }"
+                  :class="{ 'is-deleting': avatarDeleteMode }"
+                  :aria-label="avatarDeleteMode ? t('settings.profile.avatarExit') : t('settings.profile.avatarAdd')"
+                  @pointerdown="onAvatarAddDown"
+                  @pointerup="onAvatarAddUp"
+                  @pointerleave="onAvatarAddUp"
+                  @pointercancel="onAvatarAddUp"
+                  @click="onAvatarAddClick"
+                >
+                  <component :is="avatarDeleteMode ? X : Plus" :size="20" :stroke-width="2" />
+                </button>
+                <p class="settings-avatar-cap">{{ avatarDeleteMode ? t("settings.profile.avatarExit") : t("settings.profile.avatarAdd") }}</p>
+              </div>
+              <div v-for="(url, index) in profile.avatars" :key="index" class="settings-avatar-cell" :style="{ width: `${railCover}px` }">
+                <div class="settings-avatar-tile settings-avatar-tile--pic" :style="{ width: `${railCover}px`, height: `${railCover}px` }" :class="{ 'is-current': profile.avatar === url }">
+                  <button type="button" class="absolute inset-0" :aria-label="t('settings.profile.avatarUse')" @click="selectAvatar(url)">
+                    <img :src="url" alt="" class="h-full w-full object-cover" />
+                  </button>
+                  <button v-if="avatarDeleteMode" type="button" class="settings-avatar-del" :aria-label="t('settings.profile.avatarRemove')" @click.stop="profile.removeAvatar(url)">
+                    <Trash2 :size="13" />
+                  </button>
+                  <Check v-if="profile.avatar === url" class="settings-avatar-check" :size="14" :stroke-width="2.5" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sync: one push/pull now, one switch between local and WebDAV. -->
+          <div v-else-if="expanded === 'sync'" class="settings-block">
+            <span class="settings-block__label">{{ t("settings.profile.sync") }}</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <button type="button" class="settings-save inline-flex items-center gap-2" :disabled="syncBusy" @click="syncNow">
+                <LoaderCircle v-if="syncBusy" :size="14" class="animate-spin" />
+                <RefreshCw v-else :size="14" />
+                {{ t("settings.profile.syncNow") }}
+              </button>
+              <button type="button" class="settings-save" @click="toggleSyncTarget">
+                {{ t("settings.profile.syncTarget", { name: syncTargetLabel }) }}
+              </button>
+            </div>
+            <p class="settings-note">{{ syncNote || t("settings.profile.syncHint") }}</p>
+          </div>
+
           <div v-else-if="expanded === 'cacheDir'" class="settings-block">
             <label class="settings-block__label" for="settings-cache-dir">{{ t("settings.cache.dir") }}</label>
             <div class="flex items-center gap-2">
@@ -891,9 +1132,31 @@ onBeforeUnmount(() => {
             <p class="settings-note">{{ t("settings.cache.concurrentDesc") }}</p>
           </div>
 
-          <!-- Sources keeps its editor card: one cover cannot carry a URL, a user
-               and a password field per source. -->
-          <SourcesSettings v-else-if="expanded === 'sources'" />
+          <!-- Sources: the rail picks a source, the card edits the picked one. -->
+          <div v-else-if="expanded === 'sources'" class="grid gap-4">
+            <div class="settings-avatar-rail no-scrollbar">
+              <div class="settings-avatar-cell" :style="{ width: `${railCover}px` }">
+                <button type="button" class="settings-avatar-tile settings-avatar-tile--add" :style="{ width: `${railCover}px`, height: `${railCover}px` }" :aria-label="t('settings.sources.add')" @click="addSource">
+                  <Plus :size="20" :stroke-width="2" />
+                </button>
+                <p class="settings-avatar-cap">{{ t("settings.sources.add") }}</p>
+              </div>
+              <div v-for="source in sourcesOfKind" :key="source.id" class="settings-avatar-cell" :style="{ width: `${railCover}px` }">
+                <button
+                  type="button"
+                  class="settings-avatar-tile"
+                  :style="{ width: `${railCover}px`, height: `${railCover}px` }"
+                  :class="{ 'is-current': selectedSourceId === source.id }"
+                  :aria-label="source.name"
+                  @click="selectedSourceId = source.id"
+                >
+                  <component :is="source.kind === 'webdav' ? Server : HardDrive" :size="20" :stroke-width="2" :class="selectedSourceId === source.id ? 'text-accent' : 'text-dim'" />
+                </button>
+                <p class="settings-avatar-cap">{{ source.name }}</p>
+              </div>
+            </div>
+            <SourcesSettings :only-kind="sourceKind" :only-id="selectedSourceId" />
+          </div>
 
         </div>
       </section>
