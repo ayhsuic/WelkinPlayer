@@ -22,7 +22,7 @@ const sources = useSourcesStore();
  * picker disappears and only that kind's sources are listed. Left empty from
  * Settings, where every source is managed together.
  */
-const props = withDefaults(defineProps<{ onlyKind?: SourceKind | null; onlyId?: string | null }>(), { onlyKind: null, onlyId: null });
+const props = withDefaults(defineProps<{ onlyKind?: SourceKind | null; onlyId?: string | null; bare?: boolean }>(), { onlyKind: null, onlyId: null, bare: false });
 const android = isAndroid();
 /** Android needs "all files access" before local folders can be listed. */
 const needsFileAccess = computed(() => android && !sources.fileAccessGranted);
@@ -134,8 +134,8 @@ async function remove(source: SongSource) {
 </script>
 
 <template>
-  <section class="ak-frame grid gap-6 border border-line bg-surface p-6">
-    <div class="flex flex-wrap items-center justify-end gap-2">
+  <section :class="bare ? 'grid gap-6' : 'ak-frame grid gap-6 border border-line bg-surface p-6'">
+    <div v-if="!bare" class="flex flex-wrap items-center justify-end gap-2">
       <LayeredSelect v-if="!onlyKind" v-model="newKind" :options="sourceKindOptions" :label="t('settings.sources.kind')" class="w-40" />
       <button type="button" class="ak-clip-tr inline-flex h-10 items-center gap-2 border border-line px-4 text-[12px] font-semibold uppercase tracking-[0.2em] whitespace-nowrap" @click="add"><Plus :size="14" />{{ t("settings.sources.add") }}</button>
     </div>
@@ -143,10 +143,10 @@ async function remove(source: SongSource) {
     <p v-if="!sources.hasCloudSync && (!onlyKind || onlyKind === 'local')" class="border-l-2 border-accent/60 pl-3 text-xs text-muted">{{ t("settings.sources.localOnly") }}</p>
     <p v-if="sources.hasSources && !sources.syncId" class="border-l-2 border-accent/60 pl-3 text-xs text-muted">{{ t("settings.sources.syncMissing") }}</p>
 
-    <p v-if="visibleSources.length === 0" class="text-sm text-muted">{{ emptyLabel }}</p>
+    <p v-if="visibleSources.length === 0 && !bare" class="text-sm text-muted">{{ emptyLabel }}</p>
 
     <div v-else class="grid gap-4">
-      <article v-for="source in visibleSources" :key="source.id" class="grid gap-4 border border-line bg-bg p-4">
+      <article v-for="source in visibleSources" :key="source.id" class="grid gap-4" :class="bare ? '' : 'border border-line bg-bg p-4'">
         <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
           <div class="flex min-w-[12rem] flex-1 items-center gap-3">
             <span class="grid h-10 w-10 shrink-0 place-items-center bg-accent/10 text-accent"><Server v-if="source.kind === 'webdav'" :size="17" /><HardDrive v-else :size="17" /></span>
