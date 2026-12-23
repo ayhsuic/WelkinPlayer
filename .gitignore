@@ -22,3 +22,6 @@ dist
 # Local build artifacts and UI check screenshots
 _apk/
 _ui_check/
+
+# CI APK downloads stay out of the working tree
+apk-android-build/
