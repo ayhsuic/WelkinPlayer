@@ -3,20 +3,26 @@
  * page draws.
  *
  *   1. group   常规 / 来源 / 存储                    large covers
- *   2. subset  个人资料 / 主题 / 颜色 / 语言 / 关于 …   small covers
- *   3. option  昵称 / 浅色 / 缓存目录 …                small covers, the setting
+ *   2. subset  昵称 / 头像 / 同步 / 主题 / 颜色 …      small covers
+ *   3. option  浅色 / 缓存目录 …                       small covers, the setting
+ *
+ * The three profile entries sit one level higher than the rest: 昵称 / 头像 /
+ * 同步 are sides of the same thing (who you are and where it syncs), so they are
+ * peers of 主题 instead of a 个人资料 folder that would hold exactly one row.
  *
  * A group owns its subsets in display order, a subset owns the option tiles the
  * shell draws and the search index points at. Adding a subset or an option here
  * is the only edit needed for it to appear, be searchable and be breadcrumbed.
  */
 import type { Component } from "vue";
-import { Download, Gauge, HardDrive, Info, Languages, Moon, Palette, Server, Sun, User } from "@lucide/vue";
+import { Download, Gauge, HardDrive, ImagePlus, Info, Languages, Moon, Palette, RefreshCw, Server, Sun, User } from "@lucide/vue";
 
 export type GroupId = "general" | "sources" | "storage";
 
 export type SubsetId =
-  | "profile"
+  | "nickname"
+  | "avatar"
+  | "sync"
   | "theme"
   | "color"
   | "language"
@@ -44,8 +50,8 @@ export interface SettingSubset {
 }
 
 export const SETTINGS_GROUPS: SettingGroup[] = [
-  // 个人资料 / 主题 / 颜色 / 语言 / 关于
-  { id: "general", titleKey: "settings.groups.general", icon: User, subsets: ["profile", "theme", "color", "language", "about"] },
+  // 昵称 / 头像 / 同步 / 主题 / 颜色 / 语言 / 关于
+  { id: "general", titleKey: "settings.groups.general", icon: User, subsets: ["nickname", "avatar", "sync", "theme", "color", "language", "about"] },
   // WebDAV / 本地
   { id: "sources", titleKey: "settings.groups.sources", icon: Server, subsets: ["webdav", "local"] },
   // 下载 / 缓存 / 缓冲
@@ -53,7 +59,9 @@ export const SETTINGS_GROUPS: SettingGroup[] = [
 ];
 
 export const SETTINGS_SUBSETS: SettingSubset[] = [
-  { id: "profile", group: "general", titleKey: "settings.groups.profile", icon: User },
+  { id: "nickname", group: "general", titleKey: "settings.profile.nickname", icon: User },
+  { id: "avatar", group: "general", titleKey: "settings.profile.avatar", icon: ImagePlus },
+  { id: "sync", group: "general", titleKey: "settings.profile.sync", icon: RefreshCw },
   { id: "theme", group: "general", titleKey: "settings.groups.theme", icon: Sun },
   { id: "color", group: "general", titleKey: "settings.groups.color", icon: Palette },
   { id: "language", group: "general", titleKey: "settings.groups.language", icon: Languages },
@@ -79,9 +87,9 @@ export interface SettingEntry {
 }
 
 export const SETTINGS_INDEX: SettingEntry[] = [
-  { id: "profile.nickname", group: "general", subset: "profile", labelKey: "settings.profile.nickname", keywords: ["昵称", "名字", "nickname", "name"] },
-  { id: "profile.avatar", group: "general", subset: "profile", labelKey: "settings.profile.avatar", keywords: ["头像", "照片", "avatar", "picture"] },
-  { id: "profile.sync", group: "general", subset: "profile", labelKey: "settings.profile.sync", keywords: ["同步", "刷新", "webdav", "sync", "refresh"] },
+  { id: "profile.nickname", group: "general", subset: "nickname", labelKey: "settings.profile.nickname", keywords: ["昵称", "名字", "nickname", "name"] },
+  { id: "profile.avatar", group: "general", subset: "avatar", labelKey: "settings.profile.avatar", keywords: ["头像", "照片", "avatar", "picture"] },
+  { id: "profile.sync", group: "general", subset: "sync", labelKey: "settings.profile.sync", keywords: ["同步", "刷新", "webdav", "sync", "refresh"] },
   { id: "appearance.theme", group: "general", subset: "theme", labelKey: "settings.groups.theme", keywords: ["风格", "主题", "亮", "暗", "深色", "theme", "dark", "light", "style"] },
   { id: "appearance.accent", group: "general", subset: "color", labelKey: "settings.groups.color", keywords: ["强调色", "主题色", "颜色", "accent", "color"] },
   { id: "appearance.language", group: "general", subset: "language", labelKey: "settings.groups.language", keywords: ["语言", "中文", "英文", "language", "locale"] },
@@ -120,7 +128,9 @@ export function subsetsOf(id: GroupId): SettingSubset[] {
 /** How many covers a subset actually draws; the two source subsets count what
     the user has configured instead, so they stay at zero here. */
 export const SUBSET_OPTIONS: Record<SubsetId, number> = {
-  profile: 3,
+  nickname: 1,
+  avatar: 1,
+  sync: 2,
   theme: 2,
   color: 6,
   language: 2,

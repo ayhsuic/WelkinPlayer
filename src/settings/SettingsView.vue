@@ -6,7 +6,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Component } from "vue";
-import { Check, ChevronLeft, ChevronRight, Gauge, HardDrive, HardDriveDownload, Home, ImagePlus, Languages, LoaderCircle, Plus, RefreshCw, Search, Server, SlidersHorizontal, Trash2, User, X } from "@lucide/vue";
+import { Check, ChevronLeft, ChevronRight, Gauge, HardDrive, HardDriveDownload, Home, Languages, LoaderCircle, Plus, RefreshCw, Search, Server, SlidersHorizontal, Trash2, User, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { invoke } from "../core/api";
 import { formatBytes } from "../core/format";
@@ -99,14 +99,11 @@ const trailLabels = computed<string[]>(() => {
 const groupSubsets = computed(() => (activeGroup.value ? subsetsOf(activeGroup.value) : []));
 
 /** Deep editors that need more than a tap; one open at a time. */
-type Expanded = "nickname" | "avatar" | "sync" | "cacheDir" | "prefetch" | "concurrent" | null;
+type Expanded = "cacheDir" | "prefetch" | "concurrent" | null;
 const expanded = ref<Expanded>(null);
 
 /** The editor band is titled after the option it belongs to. */
 const EXPANDED_TITLES: Record<Exclude<Expanded, null>, string> = {
-  nickname: "settings.profile.nickname",
-  avatar: "settings.profile.avatar",
-  sync: "settings.profile.sync",
   cacheDir: "settings.cache.dir",
   prefetch: "settings.cache.prefetch",
   concurrent: "settings.cache.concurrent",
@@ -400,6 +397,9 @@ const groupCaption = (group: SettingGroup) => {
 
 /** Covers under a level-two card, same rule for the two source subsets. */
 const subsetCaption = (subset: SettingSubset) => {
+  if (subset.id === "nickname") return profile.nickname || "—";
+  if (subset.id === "avatar") return t("settings.options.count", { count: profile.avatars.length });
+  if (subset.id === "sync") return sources.syncSource?.name ?? t("settings.profile.syncLocal");
   if (subset.id === "webdav" || subset.id === "local") {
     return t("settings.options.sources", { count: sources.sources.filter((item) => item.kind === subset.id).length });
   }
@@ -408,40 +408,6 @@ const subsetCaption = (subset: SettingSubset) => {
 
 const options = computed<Tile[]>(() => {
   switch (activeSubset.value) {
-    case "profile":
-      return [
-        {
-          key: "profile.nickname",
-          searchId: "profile.nickname",
-          label: profile.nickname || t("settings.profile.nickname"),
-          value: "",
-          icon: User,
-          selected: expanded.value === "nickname",
-          run: () => { expanded.value = expanded.value === "nickname" ? null : "nickname"; },
-        },
-        {
-          key: "profile.avatar",
-          searchId: "profile.avatar",
-          label: t("settings.profile.avatar"),
-          value: profile.avatars.length ? t("settings.options.count", { count: profile.avatars.length }) : t("settings.profile.avatarEmpty"),
-          icon: ImagePlus,
-          image: profile.avatar || undefined,
-          selected: expanded.value === "avatar",
-          run: () => {
-            expanded.value = expanded.value === "avatar" ? null : "avatar";
-            avatarDeleteMode.value = false;
-          },
-        },
-        {
-          key: "profile.sync",
-          searchId: "profile.sync",
-          label: t("settings.profile.sync"),
-          value: sources.syncSource?.name ?? t("settings.profile.syncLocal"),
-          icon: RefreshCw,
-          selected: expanded.value === "sync",
-          run: () => { expanded.value = expanded.value === "sync" ? null : "sync"; },
-        },
-      ];
     case "theme":
       return (["light", "dark"] as const).map((id, index) => ({
         key: `theme.${id}`,
@@ -1051,16 +1017,128 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <!-- Band 3: the open subset's options, titled with the subset's own name.
-           Only drawn once a category is open, so the page never carries two
-           placeholder bands under the same generic heading. -->
+      <!-- Band 3: the open subset's own content, titled with the subset's name.
+           昵称 / 头像 / 同步 are levels of their own now, so their content is this
+           band rather than a band below it; every other subset draws option
+           covers. -->
       <section v-if="activeGroup">
         <div class="home-mb-title home-mt-section flex items-center justify-between">
           <p class="home-section-title truncate font-bold tracking-tight">{{ subsetHeading }}</p>
         </div>
 
+        <!-- 昵称 is a text row, not covers, but it keeps the rail's band height
+             so switching subsets inside one category never changes the page
+             rhythm. -->
         <div
-          v-if="options.length"
+          v-if="activeSubset === 'nickname'"
+          class="flex items-center"
+          :class="{ 'is-flash': flashId === 'profile.nickname' }"
+          :style="{ height: `${railBandH}px` }"
+          data-setting="profile.nickname"
+        >
+          <div class="settings-row w-full">
+            <div class="flex items-center gap-2">
+            <input
+              id="settings-nickname"
+              :aria-label="t('settings.profile.nickname')"
+              v-model="profile.profile.nickname"
+              maxlength="32"
+              class="settings-field flex-1"
+              :placeholder="t('settings.profile.nicknamePlaceholder')"
+              @change="profile.setNickname(profile.profile.nickname)"
+            />
+            <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.save')" :title="t('settings.cache.save')" @click="profile.setNickname(profile.profile.nickname)"><Check :size="16" /></button>
+            </div>
+          </div>
+        </div>
+
+        <div v-else-if="activeSubset === 'avatar'">
+          <!-- One cover per avatar; the first cover adds, and a long press on it
+               turns the band into delete mode. -->
+          <input ref="avatarInput" type="file" accept="image/*" class="hidden" @change="onAvatarPicked" />
+          <div class="home-scroll-pad home-gap-x no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railBandH}px` }">
+            <button
+              type="button"
+              class="home-rail-card flex shrink-0 flex-col text-left"
+              :style="{ width: `${railCover}px` }"
+              :class="{ 'is-flash': avatarDeleteMode || flashId === 'profile.avatar' }"
+              data-setting="profile.avatar"
+              :aria-label="avatarDeleteMode ? t('settings.profile.avatarExit') : t('settings.profile.avatarAdd')"
+              @pointerdown="onAvatarAddDown"
+              @pointerup="onAvatarAddUp"
+              @pointerleave="onAvatarAddUp"
+              @pointercancel="onAvatarAddUp"
+              @click="onAvatarAddClick"
+            >
+              <div
+                class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border bg-surface"
+                :class="avatarDeleteMode ? 'border-accent' : 'border-line'"
+                :style="{ height: `${railCover}px` }"
+              >
+                <component :is="avatarDeleteMode ? X : Plus" class="absolute inset-0 m-auto" :size="20" :stroke-width="2" :class="avatarDeleteMode ? 'text-accent' : 'text-dim'" />
+              </div>
+              <div class="home-mt-card w-full min-w-0">
+                <p class="home-card-title truncate font-medium">{{ avatarDeleteMode ? t("settings.profile.avatarExit") : t("settings.profile.avatarAdd") }}</p>
+                <p class="home-card-artist truncate text-muted">{{ t("settings.options.count", { count: profile.avatars.length }) }}</p>
+              </div>
+            </button>
+
+            <button
+              v-for="(url, index) in profile.avatars"
+              :key="index"
+              type="button"
+              class="home-rail-card flex shrink-0 flex-col text-left"
+              :style="{ width: `${railCover}px` }"
+              :aria-label="t('settings.profile.avatarUse')"
+              @click="selectAvatar(url)"
+            >
+              <div
+                class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border"
+                :class="profile.avatar === url ? 'border-accent' : 'border-line'"
+                :style="{ height: `${railCover}px` }"
+              >
+                <img :src="url" alt="" class="h-full w-full object-cover" />
+                <button v-if="avatarDeleteMode" type="button" class="settings-avatar-del" :aria-label="t('settings.profile.avatarRemove')" @click.stop="profile.removeAvatar(url)">
+                  <Trash2 :size="13" />
+                </button>
+                <Check v-if="profile.avatar === url" class="settings-avatar-check" :size="14" :stroke-width="2.5" />
+              </div>
+              <div class="home-mt-card w-full min-w-0">
+                <p class="home-card-title truncate font-medium">{{ profile.avatar === url ? t("settings.profile.avatarCurrent") : t("settings.profile.avatarHistory") }}</p>
+              </div>
+            </button>
+          </div>
+        </div>
+
+        <div
+          v-else-if="activeSubset === 'sync'"
+          class="home-scroll-pad home-gap-x no-scrollbar flex overflow-x-auto rail-host--inline"
+          :style="{ height: `${railBandH}px` }"
+        >
+          <!-- Two covers: sync now, and where it syncs to. -->
+          <button type="button" class="home-rail-card flex shrink-0 flex-col text-left" :style="{ width: `${railCover}px` }" :disabled="syncBusy" data-setting="profile.sync" :class="{ 'is-flash': flashId === 'profile.sync' }" @click="syncNow">
+            <div class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
+              <LoaderCircle v-if="syncBusy" class="absolute inset-0 m-auto animate-spin text-accent" :size="20" :stroke-width="2" />
+              <RefreshCw v-else class="absolute inset-0 m-auto text-dim" :size="20" :stroke-width="2" />
+            </div>
+            <div class="home-mt-card w-full min-w-0">
+              <p class="home-card-title truncate font-medium">{{ t("settings.profile.syncNow") }}</p>
+              <p class="home-card-artist truncate text-muted">{{ syncNote }}</p>
+            </div>
+          </button>
+          <button type="button" class="home-rail-card flex shrink-0 flex-col text-left" :style="{ width: `${railCover}px` }" @click="toggleSyncTarget">
+            <div class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
+              <Server class="absolute inset-0 m-auto text-dim" :size="20" :stroke-width="2" />
+            </div>
+            <div class="home-mt-card w-full min-w-0">
+              <p class="home-card-title truncate font-medium">{{ t("settings.profile.syncTo") }}</p>
+              <p class="home-card-artist truncate text-muted">{{ syncTargetLabel }}</p>
+            </div>
+          </button>
+        </div>
+
+        <div
+          v-else-if="options.length"
           ref="optionRail"
           class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline"
           :style="{ height: `${railBandH}px` }"
@@ -1133,30 +1211,14 @@ onBeforeUnmount(() => {
         />
       </section>
 
-      <!-- Band 4: the open option's editor, titled with that option's name. Its
-           actions are cover buttons on the same rail budget as the home page,
-           with no shared background card behind them. -->
+      <!-- Band 4: the cache options that still need text input, titled with
+           that option's own name. -->
       <section v-if="expanded">
         <div class="home-mb-title home-mt-section flex items-center justify-between">
           <p class="home-section-title truncate font-bold tracking-tight">{{ editorHeading }}</p>
         </div>
 
-        <div v-if="expanded === 'nickname'" class="settings-row">
-          <div class="flex items-center gap-2">
-            <input
-              id="settings-nickname"
-              :aria-label="t('settings.profile.nickname')"
-              v-model="profile.profile.nickname"
-              maxlength="32"
-              class="settings-field flex-1"
-              :placeholder="t('settings.profile.nicknamePlaceholder')"
-              @change="profile.setNickname(profile.profile.nickname)"
-            />
-            <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.save')" :title="t('settings.cache.save')" @click="profile.setNickname(profile.profile.nickname)"><Check :size="16" /></button>
-          </div>
-        </div>
-
-        <div v-else-if="expanded === 'cacheDir'" class="settings-row">
+        <div v-if="expanded === 'cacheDir'" class="settings-row">
           <div class="flex items-center gap-2">
             <input id="settings-cache-dir"
               :aria-label="t('settings.cache.dir')" v-model="cacheDir" class="settings-field flex-1" />
@@ -1178,86 +1240,6 @@ onBeforeUnmount(() => {
               :aria-label="t('settings.cache.concurrent')" v-model.number="maxConcurrentDownloads" type="number" min="1" max="8" step="1" class="settings-field w-24" />
             <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.concurrentSave')" :title="t('settings.cache.concurrentSave')" @click="saveMaxConcurrentDownloads"><Check :size="16" /></button>
           </div>
-        </div>
-
-        <!-- Avatar: one cover per avatar; the first cover adds, and a long
-             press on it turns the band into delete mode. -->
-        <div v-else-if="expanded === 'avatar'">
-          <input ref="avatarInput" type="file" accept="image/*" class="hidden" @change="onAvatarPicked" />
-          <div class="home-scroll-pad home-gap-x no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railBandH}px` }">
-            <button
-              type="button"
-              class="home-rail-card flex shrink-0 flex-col text-left"
-              :style="{ width: `${railCover}px` }"
-              :class="{ 'is-flash': avatarDeleteMode }"
-              :aria-label="avatarDeleteMode ? t('settings.profile.avatarExit') : t('settings.profile.avatarAdd')"
-              @pointerdown="onAvatarAddDown"
-              @pointerup="onAvatarAddUp"
-              @pointerleave="onAvatarAddUp"
-              @pointercancel="onAvatarAddUp"
-              @click="onAvatarAddClick"
-            >
-              <div
-                class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border bg-surface"
-                :class="avatarDeleteMode ? 'border-accent' : 'border-line'"
-                :style="{ height: `${railCover}px` }"
-              >
-                <component :is="avatarDeleteMode ? X : Plus" class="absolute inset-0 m-auto" :size="20" :stroke-width="2" :class="avatarDeleteMode ? 'text-accent' : 'text-dim'" />
-              </div>
-              <div class="home-mt-card w-full min-w-0">
-                <p class="home-card-title truncate font-medium">{{ avatarDeleteMode ? t("settings.profile.avatarExit") : t("settings.profile.avatarAdd") }}</p>
-                <p class="home-card-artist truncate text-muted">{{ t("settings.options.count", { count: profile.avatars.length }) }}</p>
-              </div>
-            </button>
-
-            <button
-              v-for="(url, index) in profile.avatars"
-              :key="index"
-              type="button"
-              class="home-rail-card flex shrink-0 flex-col text-left"
-              :style="{ width: `${railCover}px` }"
-              :aria-label="t('settings.profile.avatarUse')"
-              @click="selectAvatar(url)"
-            >
-              <div
-                class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border"
-                :class="profile.avatar === url ? 'border-accent' : 'border-line'"
-                :style="{ height: `${railCover}px` }"
-              >
-                <img :src="url" alt="" class="h-full w-full object-cover" />
-                <button v-if="avatarDeleteMode" type="button" class="settings-avatar-del" :aria-label="t('settings.profile.avatarRemove')" @click.stop="profile.removeAvatar(url)">
-                  <Trash2 :size="13" />
-                </button>
-                <Check v-if="profile.avatar === url" class="settings-avatar-check" :size="14" :stroke-width="2.5" />
-              </div>
-              <div class="home-mt-card w-full min-w-0">
-                <p class="home-card-title truncate font-medium">{{ profile.avatar === url ? t("settings.profile.avatarCurrent") : t("settings.profile.avatarHistory") }}</p>
-              </div>
-            </button>
-          </div>
-        </div>
-
-        <!-- Sync: two covers — sync now, and where it syncs to. -->
-        <div v-else-if="expanded === 'sync'" class="home-scroll-pad home-gap-x no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railBandH}px` }">
-          <button type="button" class="home-rail-card flex shrink-0 flex-col text-left" :style="{ width: `${railCover}px` }" :disabled="syncBusy" @click="syncNow">
-            <div class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
-              <LoaderCircle v-if="syncBusy" class="absolute inset-0 m-auto animate-spin text-accent" :size="20" :stroke-width="2" />
-              <RefreshCw v-else class="absolute inset-0 m-auto text-dim" :size="20" :stroke-width="2" />
-            </div>
-            <div class="home-mt-card w-full min-w-0">
-              <p class="home-card-title truncate font-medium">{{ t("settings.profile.syncNow") }}</p>
-              <p class="home-card-artist truncate text-muted">{{ syncNote }}</p>
-            </div>
-          </button>
-          <button type="button" class="home-rail-card flex shrink-0 flex-col text-left" :style="{ width: `${railCover}px` }" @click="toggleSyncTarget">
-            <div class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
-              <Server class="absolute inset-0 m-auto text-dim" :size="20" :stroke-width="2" />
-            </div>
-            <div class="home-mt-card w-full min-w-0">
-              <p class="home-card-title truncate font-medium">{{ t("settings.profile.syncTo") }}</p>
-              <p class="home-card-artist truncate text-muted">{{ syncTargetLabel }}</p>
-            </div>
-          </button>
         </div>
       </section>
     </template>

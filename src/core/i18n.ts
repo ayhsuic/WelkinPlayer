@@ -424,7 +424,6 @@ const messages = {
       subsets: "子集",
       groups: {
         general: "常规",
-        profile: "个人资料",
         theme: "主题",
         color: "颜色",
         language: "语言",
@@ -1192,7 +1191,6 @@ const messages = {
       subsets: "Subsets",
       groups: {
         general: "General",
-        profile: "Profile",
         theme: "Theme",
         color: "Colour",
         language: "Language",
