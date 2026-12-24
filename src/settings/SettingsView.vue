@@ -14,10 +14,10 @@ import { pushToast } from "../core/toast";
 import { accents } from "../core/app";
 import type { Accent, MainTab, Theme } from "../core/app";
 import { localeOptions } from "../core/i18n";
-import { GROUP_OPTIONS, SETTINGS_GROUPS, SETTINGS_INDEX, THEME_FACES, findGroup } from "./settingsSchema";
+import { GROUP_OPTIONS, SETTINGS_GROUPS, SETTINGS_INDEX, SUBSET_OPTIONS, THEME_FACES, findGroup, findSubset, subsetsOf } from "./settingsSchema";
 import { fileToAvatar } from "../core/avatar";
 import type { SourceKind } from "../sources/sources";
-import type { GroupId, SettingEntry } from "./settingsSchema";
+import type { GroupId, SettingEntry, SettingGroup, SettingSubset, SubsetId } from "./settingsSchema";
 import { useProfileStore } from "../core/profileStore";
 import { useSourcesStore } from "../sources/sourcesStore";
 import { useCacheStore } from "../download/cacheStore";
@@ -29,15 +29,17 @@ import pkg from "../../package.json";
 
 /**
  * Settings shell: three stacked levels, each the same shape as a home band —
- * text title on top, a rail of covers underneath.
+ * text title on top, a rail of covers underneath, and each band titled with
+ * whatever is actually open at that level.
  *
- *   1. `设置`   one large cover (the page itself)
- *   2. `子集`   one small square cover per group
- *   3. `子集`   the open group's options, one square cover each
+ *   1. `设置`   the categories (常规 / 来源 / 存储) as large covers
+ *   2. `常规`   that category's subsets as small covers (个人资料 / 主题 / …)
+ *   3. `主题`   the subset's own options as small covers (浅色 / 暗色 / …)
  *
  * A cover that needs text input (nickname, cache directory, pre-buffer seconds)
- * or a deep editor (sources, lyric display) opens a single
- * block below its rail; everything else is settled by the tap itself.
+ * or a deep editor (avatar history, sources) opens one more band below its
+ * rail, titled with that option's own name; everything else is settled by the
+ * tap itself.
  */
 const theme = defineModel<Theme>("theme", { required: true });
 const accent = defineModel<Accent>("accent", { required: true });
@@ -51,6 +53,7 @@ const cache = useCacheStore();
 const appCodename = pkg.codename ?? pkg.version;
 const rootEl = ref<HTMLElement | null>(null);
 const groupRail = ref<HTMLElement | null>(null);
+const subsetRail = ref<HTMLElement | null>(null);
 const optionRail = ref<HTMLElement | null>(null);
 
 /* --------------------------- band geometry -------------------------------- */
@@ -66,43 +69,75 @@ function measureBands() {
   measureRail(rootEl.value);
 }
 
-/** Levels two and three both carry this fixed heading. */
-const SUBSET_LABEL = computed(() => t("settings.subsets"));
-
 /* ------------------------------ trail state ------------------------------ */
 
 const activeGroup = ref<GroupId | null>(null);
+const activeSubset = ref<SubsetId | null>(null);
 const draft = ref("");
 const needle = computed(() => draft.value.trim().toLowerCase());
 const searching = computed(() => needle.value.length > 0);
 const activeGroupMeta = computed(() => (activeGroup.value ? findGroup(activeGroup.value) ?? null : null));
+const activeSubsetMeta = computed(() => (activeSubset.value ? findSubset(activeSubset.value) ?? null : null));
 const CRUMB_SEP = " > ";
 /** Empty band placeholder: a band stays on screen with a kaomoji, never blank. */
 const EMPTY_FACE = "(・ω・)";
 /** Root crumb stays in the tree but is hidden, as on the library page. */
 const SHOW_ROOT_CRUMB = false;
-const trailLabels = computed<string[]>(() => (activeGroupMeta.value ? [t(activeGroupMeta.value.titleKey)] : []));
+
+/* Band headings name whatever is actually open at that level; the generic word
+   only stands in while a level still has nothing behind it. */
+const groupHeading = computed(() => (activeGroupMeta.value ? t(activeGroupMeta.value.titleKey) : t("settings.subsets")));
+const subsetHeading = computed(() => (activeSubsetMeta.value ? t(activeSubsetMeta.value.titleKey) : groupHeading.value));
+const trailLabels = computed<string[]>(() => {
+  const labels: string[] = [];
+  if (activeGroupMeta.value) labels.push(t(activeGroupMeta.value.titleKey));
+  if (activeSubsetMeta.value) labels.push(t(activeSubsetMeta.value.titleKey));
+  return labels;
+});
+
+/** Subsets of the open category, in that category's own order. */
+const groupSubsets = computed(() => (activeGroup.value ? subsetsOf(activeGroup.value) : []));
 
 /** Deep editors that need more than a tap; one open at a time. */
-type Expanded = "nickname" | "avatar" | "sync" | "cacheDir" | "prefetch" | "concurrent" | "sources" | null;
+type Expanded = "nickname" | "avatar" | "sync" | "cacheDir" | "prefetch" | "concurrent" | null;
 const expanded = ref<Expanded>(null);
 
+/** The editor band is titled after the option it belongs to. */
+const EXPANDED_TITLES: Record<Exclude<Expanded, null>, string> = {
+  nickname: "settings.profile.nickname",
+  avatar: "settings.profile.avatar",
+  sync: "settings.profile.sync",
+  cacheDir: "settings.cache.dir",
+  prefetch: "settings.cache.prefetch",
+  concurrent: "settings.cache.concurrent",
+};
+const editorHeading = computed(() => (expanded.value ? t(EXPANDED_TITLES[expanded.value]) : subsetHeading.value));
+
+/** Open a category: its first subset comes with it so no band sits empty. */
 function openGroup(id: GroupId) {
   activeGroup.value = id;
-  expanded.value = null;
-  if (groupRail.value) groupRail.value.scrollLeft = 0;
-  if (optionRail.value) optionRail.value.scrollLeft = 0;
+  openSubset(subsetsOf(id)[0]?.id ?? null);
   scrollPageToTop();
+}
+
+function openSubset(id: SubsetId | null) {
+  activeSubset.value = id;
+  expanded.value = null;
+  if (optionRail.value) optionRail.value.scrollLeft = 0;
 }
 
 function closeGroup() {
   activeGroup.value = null;
+  activeSubset.value = null;
   expanded.value = null;
 }
 
-/** Back: clear the keyword first, then drop the group, then leave for home. */
+/** Back: clear the keyword, close the editor, drop the subset, drop the category,
+    then leave for home. */
 function backDetail() {
   if (searching.value) draft.value = "";
+  else if (expanded.value) expanded.value = null;
+  else if (activeSubset.value) openSubset(null);
   else if (activeGroup.value) closeGroup();
   else emit("selectTab", "home");
 }
@@ -113,6 +148,7 @@ function handleBack(): boolean {
   if (!rootEl.value || rootEl.value.offsetParent === null) return false;
   if (searching.value) { draft.value = ""; return true; }
   if (expanded.value) { expanded.value = null; return true; }
+  if (activeSubset.value) { openSubset(null); return true; }
   if (activeGroup.value) { closeGroup(); return true; }
   return false;
 }
@@ -151,14 +187,17 @@ const hits = computed<SettingEntry[]>(() => {
 const flashId = ref<string | null>(null);
 let flashTimer = 0;
 
-/** Jump to an option: land its group, then scroll the tile into view and flash it. */
+/** Jump to an option: land its category and subset, then scroll the tile in. */
 async function revealSetting(entry: SettingEntry) {
-  activeGroup.value = entry.group;
-  expanded.value = null;
   draft.value = "";
+  activeGroup.value = entry.group;
+  activeSubset.value = entry.subset;
+  expanded.value = null;
   await nextTick();
+  ensureInRail(groupRail.value, `[data-group="${entry.group}"]`);
+  ensureInRail(subsetRail.value, `[data-subset="${entry.subset}"]`);
   const target = rootEl.value?.querySelector<HTMLElement>(`[data-setting="${entry.id}"]`);
-  target?.scrollIntoView({ block: "center", behavior: "smooth" });
+  target?.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
   flashId.value = entry.id;
   window.clearTimeout(flashTimer);
   flashTimer = window.setTimeout(() => (flashId.value = null), 1400);
@@ -330,6 +369,8 @@ async function clearCache() {
 /** One square option cover: label under it, value as its caption. */
 interface Tile {
   key: string;
+  /** Search index id hung on the cover, so a hit can scroll to it. */
+  searchId?: string;
   label: string;
   value?: string;
   icon?: Component;
@@ -345,21 +386,33 @@ interface Tile {
 
 const yesNo = (on: boolean) => t(on ? "settings.options.on" : "settings.options.off");
 
-/** Active kind inside the 来源 group: only one list is on screen at a time. */
-const sourceKind = ref<SourceKind>("webdav");
+/** 来源 splits into WebDAV and local folders: one list is on screen at a time. */
+const sourceKind = computed<SourceKind>(() => (activeSubset.value === "local" ? "local" : "webdav"));
 const sourcesOfKind = computed(() => sources.sources.filter((item) => item.kind === sourceKind.value));
-const countOfKind = (kind: SourceKind) => sources.sources.filter((item) => item.kind === kind).length;
-/** Source currently open in the editor card under the rail. */
+/** Source currently open in the editor under the rail. */
 const selectedSourceId = ref<string | null>(null);
 
+/** Covers under a level-one card: sources count what the user configured. */
+const groupCaption = (group: SettingGroup) => {
+  if (group.id === "sources") return t("settings.options.sources", { count: sources.sources.length });
+  return t("settings.rows.settings", { count: GROUP_OPTIONS[group.id] });
+};
+
+/** Covers under a level-two card, same rule for the two source subsets. */
+const subsetCaption = (subset: SettingSubset) => {
+  if (subset.id === "webdav" || subset.id === "local") {
+    return t("settings.options.sources", { count: sources.sources.filter((item) => item.kind === subset.id).length });
+  }
+  return t("settings.rows.settings", { count: SUBSET_OPTIONS[subset.id] });
+};
+
 const options = computed<Tile[]>(() => {
-  const group = activeGroup.value;
-  if (!group) return [];
-  switch (group) {
+  switch (activeSubset.value) {
     case "profile":
       return [
         {
           key: "profile.nickname",
+          searchId: "profile.nickname",
           label: profile.nickname || t("settings.profile.nickname"),
           value: "",
           icon: User,
@@ -368,6 +421,7 @@ const options = computed<Tile[]>(() => {
         },
         {
           key: "profile.avatar",
+          searchId: "profile.avatar",
           label: t("settings.profile.avatar"),
           value: profile.avatars.length ? t("settings.options.count", { count: profile.avatars.length }) : t("settings.profile.avatarEmpty"),
           icon: ImagePlus,
@@ -380,6 +434,7 @@ const options = computed<Tile[]>(() => {
         },
         {
           key: "profile.sync",
+          searchId: "profile.sync",
           label: t("settings.profile.sync"),
           value: sources.syncSource?.name ?? t("settings.profile.syncLocal"),
           icon: RefreshCw,
@@ -387,9 +442,10 @@ const options = computed<Tile[]>(() => {
           run: () => { expanded.value = expanded.value === "sync" ? null : "sync"; },
         },
       ];
-    case "style": {
-      const themes = (["light", "dark"] as const).map((id) => ({
+    case "theme":
+      return (["light", "dark"] as const).map((id, index) => ({
         key: `theme.${id}`,
+        searchId: index === 0 ? "appearance.theme" : undefined,
         label: t(id === "light" ? "theme.light" : "theme.dark"),
         icon: THEME_FACES[id],
         swatch: id === "light" ? "#f3f1ec" : "#17191d",
@@ -397,47 +453,56 @@ const options = computed<Tile[]>(() => {
         selected: theme.value === id,
         run: () => { theme.value = id; },
       }));
-      const colors = accents.map((item) => ({
+    case "color":
+      return accents.map((item, index) => ({
         key: `color.${item.id}`,
+        searchId: index === 0 ? "appearance.accent" : undefined,
         label: t(item.key),
         swatch: item.swatch,
         ink: "#ffffff",
         selected: accent.value === item.id,
         run: () => { accent.value = item.id; },
       }));
-      const languages = localeOptions.map((item) => ({
+    case "language":
+      return localeOptions.map((item, index) => ({
         key: `language.${item.id}`,
+        searchId: index === 0 ? "appearance.language" : undefined,
         label: t(item.labelKey),
         icon: Languages,
         selected: locale.value === item.id,
         run: () => { locale.value = item.id; },
       }));
-      // One rail holds all three families in the old order: 主题, 颜色, 语言.
-      return [...themes, ...colors, ...languages];
-    }
-    case "sources":
+    case "about":
+      return [
+        { key: "about.version", searchId: "about.version", label: t("settings.about.version"), value: appCodename, icon: SlidersHorizontal, run: () => {} },
+        { key: "about.author", searchId: "about.author", label: t("settings.about.author"), value: t("settings.about.authorName"), icon: User, run: () => {} },
+      ];
+    case "webdav":
+    case "local": {
+      const kind = sourceKind.value;
       return [
         {
-          key: "sources.webdav",
-          label: t("settings.sources.webdav"),
-          value: t("settings.options.sources", { count: countOfKind("webdav") }),
-          icon: Server,
-          selected: sourceKind.value === "webdav",
-          run: () => { sourceKind.value = "webdav"; expanded.value = "sources"; selectedSourceId.value = null; },
+          key: `sources.${kind}.add`,
+          searchId: `sources.${kind}`,
+          label: t(kind === "webdav" ? "settings.sources.addWebdav" : "settings.sources.addLocal"),
+          icon: Plus,
+          run: () => void addSource(),
         },
-        {
-          key: "sources.local",
-          label: t("settings.sources.local"),
-          value: t("settings.options.sources", { count: countOfKind("local") }),
-          icon: HardDrive,
-          selected: sourceKind.value === "local",
-          run: () => { sourceKind.value = "local"; expanded.value = "sources"; selectedSourceId.value = null; },
-        },
+        ...sourcesOfKind.value.map((source) => ({
+          key: `source.${source.id}`,
+          label: source.name,
+          value: t(source.kind === "webdav" ? "settings.sources.webdav" : "settings.sources.local"),
+          icon: source.kind === "webdav" ? Server : HardDrive,
+          selected: selectedSourceId.value === source.id,
+          run: () => { selectedSourceId.value = selectedSourceId.value === source.id ? null : source.id; },
+        })),
       ];
-    case "storage":
+    }
+    case "downloads":
       return [
         {
           key: "downloads.downloading",
+          searchId: "downloads.downloading",
           label: t("settings.downloads.downloading"),
           value: t("settings.downloads.desc"),
           icon: HardDriveDownload,
@@ -445,12 +510,17 @@ const options = computed<Tile[]>(() => {
         },
         {
           key: "downloads.downloaded",
+          searchId: "downloads.downloaded",
           label: t("settings.downloads.downloaded"),
           icon: HardDrive,
           run: () => emit("downloaded"),
         },
+      ];
+    case "cache":
+      return [
         {
           key: "cache.concurrent",
+          searchId: "cache.concurrent",
           label: t("settings.cache.concurrent"),
           value: t("settings.options.count", { count: maxConcurrentDownloads.value }),
           icon: SlidersHorizontal,
@@ -459,6 +529,7 @@ const options = computed<Tile[]>(() => {
         },
         {
           key: "cache.dir",
+          searchId: "cache.dir",
           label: t("settings.cache.dir"),
           value: cacheDir.value || "—",
           icon: HardDrive,
@@ -467,6 +538,7 @@ const options = computed<Tile[]>(() => {
         },
         {
           key: "cache.pinned",
+          searchId: "cache.pinned",
           label: t("settings.cache.pinned"),
           value: formatBytes(cachePinned.value),
           icon: HardDrive,
@@ -474,13 +546,18 @@ const options = computed<Tile[]>(() => {
         },
         {
           key: "cache.clear",
+          searchId: "cache.clear",
           label: t(clearingCache.value ? "settings.cache.clearing" : "settings.cache.clear"),
           value: t("settings.cache.clearHint"),
           icon: Trash2,
           run: () => void clearCache(),
         },
+      ];
+    case "buffer":
+      return [
         {
           key: "cache.stream",
+          searchId: "cache.stream",
           label: t("settings.cache.streamEnabled"),
           value: yesNo(streamEnabled.value),
           icon: Gauge,
@@ -488,30 +565,28 @@ const options = computed<Tile[]>(() => {
           run: () => void toggleStreamEnabled(),
         },
         {
-          key: "cache.usage",
-          label: t("settings.cache.usage"),
-          value: `${formatBytes(streamBytes.value)} / ${formatBytes(streamLimitBytes.value)}`,
-          icon: HardDrive,
-          run: () => {},
-        },
-        {
           key: "cache.prefetch",
+          searchId: "cache.prefetch",
           label: t("settings.cache.prefetch"),
           value: t("settings.options.seconds", { count: prefetchSeconds.value }),
           icon: SlidersHorizontal,
           selected: expanded.value === "prefetch",
           run: () => { expanded.value = expanded.value === "prefetch" ? null : "prefetch"; },
         },
-      ];
-    case "about":
-      return [
-        { key: "about.version", label: t("settings.about.version"), value: appCodename, icon: SlidersHorizontal, run: () => {} },
-        { key: "about.author", label: t("settings.about.author"), value: t("settings.about.authorName"), icon: User, run: () => {} },
+        {
+          key: "cache.usage",
+          searchId: "cache.usage",
+          label: t("settings.cache.usage"),
+          value: `${formatBytes(streamBytes.value)} / ${formatBytes(streamLimitBytes.value)}`,
+          icon: HardDrive,
+          run: () => {},
+        },
       ];
     default:
       return [];
   }
 });
+
 
 /* ------------------------------ avatar editor ------------------------------ */
 
@@ -605,18 +680,31 @@ async function addSource() {
 
 /* --------------------------------- derived -------------------------------- */
 
-/** Keep the selected group in view when the trail is restored from search. */
-function centerInRail(rail: HTMLElement | null, selector: string) {
+/** Bring a card into view only when it is really cut off: a card the user can
+    already see must not make the rail slide under their finger. */
+function ensureInRail(rail: HTMLElement | null, selector: string) {
   if (!rail) return;
   const item = rail.querySelector<HTMLElement>(selector);
   if (!item) return;
-  const offset = item.getBoundingClientRect().left - rail.getBoundingClientRect().left + rail.scrollLeft;
-  rail.scrollTo({ left: Math.max(0, offset - (rail.clientWidth - item.clientWidth) / 2), behavior: "smooth" });
+  const railBox = rail.getBoundingClientRect();
+  const box = item.getBoundingClientRect();
+  // 1px of slack: a card flush with either edge still counts as visible.
+  if (box.left >= railBox.left - 1 && box.right <= railBox.right + 1) return;
+  // Move by the missing amount only: the card lands flush with the edge it ran
+  // past, and everything already on screen stays where the user left it.
+  const delta = box.right > railBox.right ? box.right - railBox.right : box.left - railBox.left;
+  const max = Math.max(0, rail.scrollWidth - rail.clientWidth);
+  rail.scrollTo({ left: Math.min(max, Math.max(0, rail.scrollLeft + delta)), behavior: "smooth" });
 }
 
 watch(activeGroup, async () => {
   await nextTick();
-  if (activeGroup.value) centerInRail(groupRail.value, `[data-group="${activeGroup.value}"]`);
+  if (activeGroup.value) ensureInRail(groupRail.value, `[data-group="${activeGroup.value}"]`);
+});
+
+watch(activeSubset, async () => {
+  await nextTick();
+  if (activeSubset.value) ensureInRail(subsetRail.value, `[data-subset="${activeSubset.value}"]`);
 });
 
 let unregisterBack = () => {};
@@ -731,12 +819,6 @@ onBeforeUnmount(() => {
 .settings-block {
   display: grid;
   gap: calc(var(--ch, 100vh) * 0.009);
-}
-
-.settings-block__label {
-  font-size: min(calc(var(--cw) * 0.033 * var(--rail-scale, 1)), calc(var(--ch, 100vh) * 0.024 * var(--rail-scale, 1)));
-  font-weight: 600;
-  color: var(--fg);
 }
 
 .settings-value {
@@ -880,7 +962,7 @@ onBeforeUnmount(() => {
         </div>
         <div
           ref="groupRail"
-          class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto"
+          class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline"
           :style="{ height: `${heroEdge}px` }"
         >
           <button
@@ -894,7 +976,7 @@ onBeforeUnmount(() => {
             @click="activeGroup === group.id ? closeGroup() : openGroup(group.id)"
           >
             <img
-              v-if="group.id === 'profile' && profile.avatar"
+              v-if="group.id === 'general' && profile.avatar"
               :src="profile.avatar"
               alt=""
               class="absolute inset-0 h-full w-full object-cover"
@@ -903,35 +985,93 @@ onBeforeUnmount(() => {
               <span class="settings-wash"></span>
               <component :is="group.icon" class="settings-cover-icon absolute" :size="26" :stroke-width="2" :class="activeGroup === group.id ? 'text-accent' : 'text-dim'" />
             </template>
-            <span v-if="group.id === 'profile' && profile.avatar" class="settings-rec-scrim"></span>
+            <span v-if="group.id === 'general' && profile.avatar" class="settings-rec-scrim"></span>
             <div class="absolute inset-x-0 bottom-0 px-[7%] pb-[6%]">
               <p class="home-rec-title truncate font-semibold text-fg">{{ t(group.titleKey) }}</p>
-              <p class="home-rec-artist home-mt-caption truncate text-muted">{{ t("settings.rows.settings", { count: GROUP_OPTIONS[group.id] }) }}</p>
+              <p class="home-rec-artist home-mt-caption truncate text-muted">{{ groupCaption(group) }}</p>
             </div>
           </button>
         </div>
       </section>
 
-      <!-- Level 3: the group's options as square covers. Empty until a group is
-           picked, and then shaped exactly like a home band's empty rail. -->
+      <!-- Band 2: the open category's subsets, titled with the category's own
+           name. Empty until a category is picked, and then shaped exactly like a
+           home band's empty rail. -->
       <section>
         <div class="home-mb-title home-mt-section flex items-center justify-between">
-          <p class="home-section-title truncate font-bold tracking-tight">{{ SUBSET_LABEL }}</p>
+          <p class="home-section-title truncate font-bold tracking-tight">{{ groupHeading }}</p>
+          <span v-if="groupSubsets.length" class="home-rail-pages font-medium text-muted">{{ groupSubsets.length }}</span>
+        </div>
+
+        <div
+          v-if="groupSubsets.length"
+          ref="subsetRail"
+          class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline"
+          :style="{ height: `${railBandH}px` }"
+        >
+          <button
+            v-for="subset in groupSubsets"
+            :key="subset.id"
+            :data-subset="subset.id"
+            type="button"
+            class="home-rail-card flex shrink-0 flex-col text-left"
+            :style="{ width: `${railCover}px` }"
+            @click="openSubset(subset.id)"
+          >
+            <div
+              class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border"
+              :class="activeSubset === subset.id ? 'border-accent settings-card--current' : 'border-line'"
+              :style="{ height: `${railCover}px`, backgroundColor: 'var(--surface)' }"
+            >
+              <span class="settings-wash"></span>
+              <component :is="subset.icon" class="absolute inset-0 m-auto" :size="20" :stroke-width="2" :class="activeSubset === subset.id ? 'text-accent' : 'text-dim'" />
+              <Check
+                v-if="activeSubset === subset.id"
+                class="absolute right-[8%] top-[8%] text-accent"
+                :size="14"
+                :stroke-width="2.5"
+              />
+            </div>
+            <div class="home-mt-card w-full min-w-0">
+              <p class="home-card-title truncate font-medium">{{ t(subset.titleKey) }}</p>
+              <p class="home-card-artist truncate text-muted">{{ subsetCaption(subset) }}</p>
+            </div>
+          </button>
+        </div>
+
+        <div v-else class="home-pb-rail flex" :style="{ height: `${railBandH}px` }">
+          <div class="home-rail-card flex shrink-0 flex-col" :style="{ width: `${railCover}px` }">
+            <div class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
+              <span class="home-card-initial absolute inset-0 grid place-items-center font-black text-dim">♪</span>
+            </div>
+            <div class="home-mt-card w-full min-w-0">
+              <p class="home-card-title truncate font-medium text-muted">{{ EMPTY_FACE }}</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Band 3: the open subset's options, titled with the subset's own name.
+           Only drawn once a category is open, so the page never carries two
+           placeholder bands under the same generic heading. -->
+      <section v-if="activeGroup">
+        <div class="home-mb-title home-mt-section flex items-center justify-between">
+          <p class="home-section-title truncate font-bold tracking-tight">{{ subsetHeading }}</p>
         </div>
 
         <div
           v-if="options.length"
           ref="optionRail"
-          class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto"
+          class="home-scroll-pad home-gap-x home-pb-rail no-scrollbar flex overflow-x-auto rail-host--inline"
           :style="{ height: `${railBandH}px` }"
         >
           <button
             v-for="tile in options"
             :key="tile.key"
-            :data-setting="tile.key"
+            :data-setting="tile.searchId"
             type="button"
             class="home-rail-card flex shrink-0 flex-col text-left"
-            :class="{ 'is-flash': flashId === tile.key }"
+            :class="{ 'is-flash': flashId === tile.searchId }"
             :style="{ width: `${railCover}px` }"
             @click="tile.run()"
           >
@@ -979,172 +1119,145 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- About: a single line under the rail, no card of its own. -->
-        <div v-if="activeGroup === 'about'" class="home-mt-section">
+        <div v-if="activeSubset === 'about'" class="home-mt-section">
           <p class="settings-note">{{ t("settings.about.tagline") }}</p>
         </div>
 
-        <!-- One open editor, drawn as a third band: its actions are cover
-             buttons on the same rail budget as the home page, with no shared
-             background card behind them. -->
-        <div v-else-if="expanded">
-          <div class="home-mb-title home-mt-section flex items-center justify-between">
-            <p class="home-section-title truncate font-bold tracking-tight">{{ SUBSET_LABEL }}</p>
-          </div>
-          <div v-if="expanded === 'nickname'" class="settings-row">
-            <label class="settings-block__label" for="settings-nickname">{{ t("settings.profile.nickname") }}</label>
-            <div class="flex items-center gap-2">
-              <input
-                id="settings-nickname"
-                v-model="profile.profile.nickname"
-                maxlength="32"
-                class="settings-field flex-1"
-                :placeholder="t('settings.profile.nicknamePlaceholder')"
-                @change="profile.setNickname(profile.profile.nickname)"
-              />
-              <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.save')" :title="t('settings.cache.save')" @click="profile.setNickname(profile.profile.nickname)"><Check :size="16" /></button>
-            </div>
-          </div>
+        <!-- Sources: the picked source is edited in place under the rail. -->
+        <SourcesSettings
+          v-else-if="activeSubset === 'webdav' || activeSubset === 'local'"
+          class="home-mt-section"
+          bare
+          :only-kind="sourceKind"
+          :only-id="selectedSourceId"
+        />
+      </section>
 
-          <div v-else-if="expanded === 'cacheDir'" class="settings-row">
-            <label class="settings-block__label" for="settings-cache-dir">{{ t("settings.cache.dir") }}</label>
-            <div class="flex items-center gap-2">
-              <input id="settings-cache-dir" v-model="cacheDir" class="settings-field flex-1" />
-              <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.save')" :title="t('settings.cache.save')" @click="saveCacheDir"><Check :size="16" /></button>
-            </div>
-          </div>
+      <!-- Band 4: the open option's editor, titled with that option's name. Its
+           actions are cover buttons on the same rail budget as the home page,
+           with no shared background card behind them. -->
+      <section v-if="expanded">
+        <div class="home-mb-title home-mt-section flex items-center justify-between">
+          <p class="home-section-title truncate font-bold tracking-tight">{{ editorHeading }}</p>
+        </div>
 
-          <div v-else-if="expanded === 'prefetch'" class="settings-row">
-            <label class="settings-block__label" for="settings-prefetch">{{ t("settings.cache.prefetch") }}</label>
-            <div class="flex items-center gap-2">
-              <input id="settings-prefetch" v-model.number="prefetchSeconds" type="number" min="30" max="200" step="10" class="settings-field w-24" />
-              <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.prefetchSave')" :title="t('settings.cache.prefetchSave')" @click="savePrefetchSeconds"><Check :size="16" /></button>
-            </div>
+        <div v-if="expanded === 'nickname'" class="settings-row">
+          <div class="flex items-center gap-2">
+            <input
+              id="settings-nickname"
+              :aria-label="t('settings.profile.nickname')"
+              v-model="profile.profile.nickname"
+              maxlength="32"
+              class="settings-field flex-1"
+              :placeholder="t('settings.profile.nicknamePlaceholder')"
+              @change="profile.setNickname(profile.profile.nickname)"
+            />
+            <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.save')" :title="t('settings.cache.save')" @click="profile.setNickname(profile.profile.nickname)"><Check :size="16" /></button>
           </div>
+        </div>
 
-          <div v-else-if="expanded === 'concurrent'" class="settings-row">
-            <label class="settings-block__label" for="settings-concurrent">{{ t("settings.cache.concurrent") }}</label>
-            <div class="flex items-center gap-2">
-              <input id="settings-concurrent" v-model.number="maxConcurrentDownloads" type="number" min="1" max="8" step="1" class="settings-field w-24" />
-              <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.concurrentSave')" :title="t('settings.cache.concurrentSave')" @click="saveMaxConcurrentDownloads"><Check :size="16" /></button>
-            </div>
+        <div v-else-if="expanded === 'cacheDir'" class="settings-row">
+          <div class="flex items-center gap-2">
+            <input id="settings-cache-dir"
+              :aria-label="t('settings.cache.dir')" v-model="cacheDir" class="settings-field flex-1" />
+            <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.save')" :title="t('settings.cache.save')" @click="saveCacheDir"><Check :size="16" /></button>
           </div>
+        </div>
 
-          <!-- Avatar: one cover per avatar; the first cover adds, and a long
-               press on it turns the band into delete mode. -->
-          <div v-else-if="expanded === 'avatar'">
-            <input ref="avatarInput" type="file" accept="image/*" class="hidden" @change="onAvatarPicked" />
-            <div class="home-scroll-pad home-gap-x no-scrollbar flex overflow-x-auto" :style="{ height: `${railBandH}px` }">
-              <button
-                type="button"
-                class="home-rail-card flex shrink-0 flex-col text-left"
-                :style="{ width: `${railCover}px` }"
-                :class="{ 'is-flash': avatarDeleteMode }"
-                :aria-label="avatarDeleteMode ? t('settings.profile.avatarExit') : t('settings.profile.avatarAdd')"
-                @pointerdown="onAvatarAddDown"
-                @pointerup="onAvatarAddUp"
-                @pointerleave="onAvatarAddUp"
-                @pointercancel="onAvatarAddUp"
-                @click="onAvatarAddClick"
+        <div v-else-if="expanded === 'prefetch'" class="settings-row">
+          <div class="flex items-center gap-2">
+            <input id="settings-prefetch"
+              :aria-label="t('settings.cache.prefetch')" v-model.number="prefetchSeconds" type="number" min="30" max="200" step="10" class="settings-field w-24" />
+            <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.prefetchSave')" :title="t('settings.cache.prefetchSave')" @click="savePrefetchSeconds"><Check :size="16" /></button>
+          </div>
+        </div>
+
+        <div v-else-if="expanded === 'concurrent'" class="settings-row">
+          <div class="flex items-center gap-2">
+            <input id="settings-concurrent"
+              :aria-label="t('settings.cache.concurrent')" v-model.number="maxConcurrentDownloads" type="number" min="1" max="8" step="1" class="settings-field w-24" />
+            <button type="button" class="settings-save settings-save--icon" :aria-label="t('settings.cache.concurrentSave')" :title="t('settings.cache.concurrentSave')" @click="saveMaxConcurrentDownloads"><Check :size="16" /></button>
+          </div>
+        </div>
+
+        <!-- Avatar: one cover per avatar; the first cover adds, and a long
+             press on it turns the band into delete mode. -->
+        <div v-else-if="expanded === 'avatar'">
+          <input ref="avatarInput" type="file" accept="image/*" class="hidden" @change="onAvatarPicked" />
+          <div class="home-scroll-pad home-gap-x no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railBandH}px` }">
+            <button
+              type="button"
+              class="home-rail-card flex shrink-0 flex-col text-left"
+              :style="{ width: `${railCover}px` }"
+              :class="{ 'is-flash': avatarDeleteMode }"
+              :aria-label="avatarDeleteMode ? t('settings.profile.avatarExit') : t('settings.profile.avatarAdd')"
+              @pointerdown="onAvatarAddDown"
+              @pointerup="onAvatarAddUp"
+              @pointerleave="onAvatarAddUp"
+              @pointercancel="onAvatarAddUp"
+              @click="onAvatarAddClick"
+            >
+              <div
+                class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border bg-surface"
+                :class="avatarDeleteMode ? 'border-accent' : 'border-line'"
+                :style="{ height: `${railCover}px` }"
               >
-                <div
-                  class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border bg-surface"
-                  :class="avatarDeleteMode ? 'border-accent' : 'border-line'"
-                  :style="{ height: `${railCover}px` }"
-                >
-                  <component :is="avatarDeleteMode ? X : Plus" class="absolute inset-0 m-auto" :size="20" :stroke-width="2" :class="avatarDeleteMode ? 'text-accent' : 'text-dim'" />
-                </div>
-                <div class="home-mt-card w-full min-w-0">
-                  <p class="home-card-title truncate font-medium">{{ avatarDeleteMode ? t("settings.profile.avatarExit") : t("settings.profile.avatarAdd") }}</p>
-                  <p class="home-card-artist truncate text-muted">{{ t("settings.options.count", { count: profile.avatars.length }) }}</p>
-                </div>
-              </button>
-
-              <button
-                v-for="(url, index) in profile.avatars"
-                :key="index"
-                type="button"
-                class="home-rail-card flex shrink-0 flex-col text-left"
-                :style="{ width: `${railCover}px` }"
-                :aria-label="t('settings.profile.avatarUse')"
-                @click="selectAvatar(url)"
-              >
-                <div
-                  class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border"
-                  :class="profile.avatar === url ? 'border-accent' : 'border-line'"
-                  :style="{ height: `${railCover}px` }"
-                >
-                  <img :src="url" alt="" class="h-full w-full object-cover" />
-                  <button v-if="avatarDeleteMode" type="button" class="settings-avatar-del" :aria-label="t('settings.profile.avatarRemove')" @click.stop="profile.removeAvatar(url)">
-                    <Trash2 :size="13" />
-                  </button>
-                  <Check v-if="profile.avatar === url" class="settings-avatar-check" :size="14" :stroke-width="2.5" />
-                </div>
-                <div class="home-mt-card w-full min-w-0">
-                  <p class="home-card-title truncate font-medium">{{ profile.avatar === url ? t("settings.profile.avatarCurrent") : t("settings.profile.avatarHistory") }}</p>
-                </div>
-              </button>
-            </div>
-          </div>
-
-          <!-- Sync: two covers — sync now, and where it syncs to. -->
-          <div v-else-if="expanded === 'sync'" class="home-scroll-pad home-gap-x no-scrollbar flex overflow-x-auto" :style="{ height: `${railBandH}px` }">
-            <button type="button" class="home-rail-card flex shrink-0 flex-col text-left" :style="{ width: `${railCover}px` }" :disabled="syncBusy" @click="syncNow">
-              <div class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
-                <LoaderCircle v-if="syncBusy" class="absolute inset-0 m-auto animate-spin text-accent" :size="20" :stroke-width="2" />
-                <RefreshCw v-else class="absolute inset-0 m-auto text-dim" :size="20" :stroke-width="2" />
+                <component :is="avatarDeleteMode ? X : Plus" class="absolute inset-0 m-auto" :size="20" :stroke-width="2" :class="avatarDeleteMode ? 'text-accent' : 'text-dim'" />
               </div>
               <div class="home-mt-card w-full min-w-0">
-                <p class="home-card-title truncate font-medium">{{ t("settings.profile.syncNow") }}</p>
-                <p class="home-card-artist truncate text-muted">{{ syncNote }}</p>
+                <p class="home-card-title truncate font-medium">{{ avatarDeleteMode ? t("settings.profile.avatarExit") : t("settings.profile.avatarAdd") }}</p>
+                <p class="home-card-artist truncate text-muted">{{ t("settings.options.count", { count: profile.avatars.length }) }}</p>
               </div>
             </button>
-            <button type="button" class="home-rail-card flex shrink-0 flex-col text-left" :style="{ width: `${railCover}px` }" @click="toggleSyncTarget">
-              <div class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
-                <Server class="absolute inset-0 m-auto text-dim" :size="20" :stroke-width="2" />
+
+            <button
+              v-for="(url, index) in profile.avatars"
+              :key="index"
+              type="button"
+              class="home-rail-card flex shrink-0 flex-col text-left"
+              :style="{ width: `${railCover}px` }"
+              :aria-label="t('settings.profile.avatarUse')"
+              @click="selectAvatar(url)"
+            >
+              <div
+                class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border"
+                :class="profile.avatar === url ? 'border-accent' : 'border-line'"
+                :style="{ height: `${railCover}px` }"
+              >
+                <img :src="url" alt="" class="h-full w-full object-cover" />
+                <button v-if="avatarDeleteMode" type="button" class="settings-avatar-del" :aria-label="t('settings.profile.avatarRemove')" @click.stop="profile.removeAvatar(url)">
+                  <Trash2 :size="13" />
+                </button>
+                <Check v-if="profile.avatar === url" class="settings-avatar-check" :size="14" :stroke-width="2.5" />
               </div>
               <div class="home-mt-card w-full min-w-0">
-                <p class="home-card-title truncate font-medium">{{ t("settings.profile.syncTo") }}</p>
-                <p class="home-card-artist truncate text-muted">{{ syncTargetLabel }}</p>
+                <p class="home-card-title truncate font-medium">{{ profile.avatar === url ? t("settings.profile.avatarCurrent") : t("settings.profile.avatarHistory") }}</p>
               </div>
             </button>
           </div>
+        </div>
 
-          <!-- Sources: covers pick a source, and the picked one is edited in
-               place below the rail. -->
-          <div v-else-if="expanded === 'sources'">
-            <div class="home-scroll-pad home-gap-x no-scrollbar flex overflow-x-auto" :style="{ height: `${railBandH}px` }">
-              <button type="button" class="home-rail-card flex shrink-0 flex-col text-left" :style="{ width: `${railCover}px` }" :aria-label="t('settings.sources.add')" @click="addSource">
-                <div class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
-                  <Plus class="absolute inset-0 m-auto text-dim" :size="20" :stroke-width="2" />
-                </div>
-                <div class="home-mt-card w-full min-w-0">
-                  <p class="home-card-title truncate font-medium">{{ t("settings.sources.add") }}</p>
-                </div>
-              </button>
-              <button
-                v-for="source in sourcesOfKind"
-                :key="source.id"
-                type="button"
-                class="home-rail-card flex shrink-0 flex-col text-left"
-                :style="{ width: `${railCover}px` }"
-                :aria-label="source.name"
-                @click="selectedSourceId = source.id"
-              >
-                <div
-                  class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border bg-surface"
-                  :class="selectedSourceId === source.id ? 'border-accent' : 'border-line'"
-                  :style="{ height: `${railCover}px` }"
-                >
-                  <component :is="source.kind === 'webdav' ? Server : HardDrive" class="absolute inset-0 m-auto" :size="20" :stroke-width="2" :class="selectedSourceId === source.id ? 'text-accent' : 'text-dim'" />
-                </div>
-                <div class="home-mt-card w-full min-w-0">
-                  <p class="home-card-title truncate font-medium">{{ source.name }}</p>
-                  <p class="home-card-artist truncate text-muted">{{ source.kind === "webdav" ? t("settings.sources.webdav") : t("settings.sources.local") }}</p>
-                </div>
-              </button>
+        <!-- Sync: two covers — sync now, and where it syncs to. -->
+        <div v-else-if="expanded === 'sync'" class="home-scroll-pad home-gap-x no-scrollbar flex overflow-x-auto rail-host--inline" :style="{ height: `${railBandH}px` }">
+          <button type="button" class="home-rail-card flex shrink-0 flex-col text-left" :style="{ width: `${railCover}px` }" :disabled="syncBusy" @click="syncNow">
+            <div class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
+              <LoaderCircle v-if="syncBusy" class="absolute inset-0 m-auto animate-spin text-accent" :size="20" :stroke-width="2" />
+              <RefreshCw v-else class="absolute inset-0 m-auto text-dim" :size="20" :stroke-width="2" />
             </div>
-            <SourcesSettings class="home-mt-section" bare :only-kind="sourceKind" :only-id="selectedSourceId" />
-          </div>
+            <div class="home-mt-card w-full min-w-0">
+              <p class="home-card-title truncate font-medium">{{ t("settings.profile.syncNow") }}</p>
+              <p class="home-card-artist truncate text-muted">{{ syncNote }}</p>
+            </div>
+          </button>
+          <button type="button" class="home-rail-card flex shrink-0 flex-col text-left" :style="{ width: `${railCover}px` }" @click="toggleSyncTarget">
+            <div class="home-card-cover ak-clip-tr relative aspect-square shrink-0 overflow-hidden border border-line bg-surface" :style="{ height: `${railCover}px` }">
+              <Server class="absolute inset-0 m-auto text-dim" :size="20" :stroke-width="2" />
+            </div>
+            <div class="home-mt-card w-full min-w-0">
+              <p class="home-card-title truncate font-medium">{{ t("settings.profile.syncTo") }}</p>
+              <p class="home-card-artist truncate text-muted">{{ syncTargetLabel }}</p>
+            </div>
+          </button>
         </div>
       </section>
     </template>
